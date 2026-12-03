@@ -11,6 +11,7 @@
 #include <QCryptographicHash>
 #include <QDir>
 #include <QFileInfo>
+#include <QScopeGuard>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -111,7 +112,9 @@ NeteaseProvider& NeteaseProvider::shared()
     return instance;
 }
 
-NeteaseProvider::NeteaseProvider() = default;
+NeteaseProvider::NeteaseProvider(std::optional<PlaybackTransport> playbackTransport)
+    : m_playbackTransport(std::move(playbackTransport))
+{}
 
 QString NeteaseProvider::identifier() const
 {
@@ -560,110 +563,114 @@ Task<ArtistDetail> NeteaseProvider::fetchArtistDetail(const QString& id, Cancell
 Task<PlayableURL> NeteaseProvider::fetchPlayableURL(
     const QString& songID, QualityLevel quality, CancellationToken ct)
 {
-    const std::optional<QString> cookie = loadLoginCookie();
-    const QString level = quality::apiValue(quality);
+    return fetchPlayback(songID, quality, false, ct);
+}
 
-    std::optional<QUrl> standardUrl;
-    std::optional<AudioQuality> standardQuality;
-    bool standardIsPreview = false;
-    std::optional<qint64> standardSizeBytes;
+Task<PlayableURL> NeteaseProvider::fetchPlayableURL(
+    const QString& songID, QualityLevel quality, bool forceRefresh, CancellationToken ct)
+{
+    return fetchPlayback(songID, quality, forceRefresh, ct);
+}
 
-    try {
-        const QByteArray data = co_await ([&] { return request(QStringLiteral("/song/url/v1"),
-            {{QStringLiteral("id"), songID}, {QStringLiteral("level"), level}},
-            cookie, 240, QStringLiteral("GET"), true, ct); }());
-        const QJsonValue json = parseJson(data);
-        const QJsonArray firstArray = json::array(json::prop(json, "data"));
-        if (!firstArray.isEmpty()) {
-            const QJsonValue song = firstArray.first();
-            const std::optional<QString> urlString = json::optionalString(json::prop(song, "url"));
-            if (urlString) {
-                const QUrl raw(*urlString);
-                if (raw.isValid() && !raw.scheme().isEmpty()) {
-                    const QUrl primary = upgradeToHttps(raw);
-                    const std::optional<int> br = json::optionalInt(json::prop(song, "br"));
-                    const bool hasTrial = json::prop(song, "freeTrialInfo").isObject();
-                    const bool isPreview = hasTrial || (br && (*br == 128012 || *br == 128018));
-
-                    standardUrl = primary;
-                    standardIsPreview = isPreview;
-                    standardSizeBytes = json::optionalLong(json::prop(song, "size"));
-
-                    std::optional<int> bitrate;
-                    if (br && *br / 1000 > 0) bitrate = *br / 1000;
-
-                    AudioQuality audio;
-                    audio.level = quality::fromAPIValue(
-                        json::optionalString(json::prop(song, "level")).value_or(QString()));
-                    audio.bitrate = bitrate;
-                    audio.sampleRate = json::optionalInt(json::prop(song, "sr"));
-                    audio.isActual = true;
-                    audio.codec = codecName(json::optionalString(json::prop(song, "encodeType")), primary);
-                    standardQuality = audio;
-
-                    if (!isPreview && co_await isStreamReachable(primary, ct)) {
-                        PlayableURL playable;
-                        playable.url = primary.toString(QUrl::FullyEncoded);
-                        playable.quality = audio;
-                        playable.sizeBytes = standardSizeBytes;
-                        co_return playable;
-                    }
-                }
-            }
-        }
-    } catch (const MusicException& error) {
-        if (error.kind() == MusicErrorKind::Cancelled) throw;
-    }
-
+Task<PlayableURL> NeteaseProvider::fetchPlayback(
+    QString songID, QualityLevel requestedQuality, bool forceRefresh, CancellationToken ct)
+{
     if (ct.isCancellationRequested()) throw MusicException::cancelled();
-
-    const QStringList sources{QStringLiteral("unm"), QStringLiteral("gdmusic")};
-    for (const QString& source : sources) {
-        try {
-            const std::optional<QUrl> match = co_await fetchMatchURL(songID, source, ct);
-            if (!match) continue;
-            const QUrl upgraded = upgradeToHttps(*match);
-            if (!co_await isStreamReachable(upgraded, ct)) continue;
-            PlayableURL playable;
-            playable.url = upgraded.toString(QUrl::FullyEncoded);
-            playable.quality.level = QualityLevel::Unknown;
-            playable.quality.isActual = true;
-            co_return playable;
-        } catch (const MusicException& error) {
-            if (error.kind() == MusicErrorKind::Cancelled) throw;
+    const auto cookie = m_playbackTransport ? m_playbackTransport->cookie() : loadLoginCookie();
+    const QString path = QStringLiteral("/song/url/v1");
+    const QString level = quality::apiValue(requestedQuality);
+    const QHash<QString, QString> query{{QStringLiteral("id"), songID}, {QStringLiteral("level"), level}};
+    const QString scope = cacheKey(path, query, cookie);
+    quint64 attempt;
+    int generation;
+    {
+        std::lock_guard lock(m_cacheGate);
+        if (forceRefresh) {
+            removePlaybackResponseLocked(scope);
+            m_reachCache.remove(scope);
         }
+        attempt = ++m_playbackAttempt;
+        m_playbackRequests[scope] = attempt;
+        generation = m_responseCacheGeneration;
     }
+    const auto finish = qScopeGuard([&] {
+        std::lock_guard lock(m_cacheGate);
+        if (m_playbackRequests.value(scope) == attempt) m_playbackRequests.remove(scope);
+    });
 
-    if (standardUrl) {
+    QByteArray data;
+    if (const auto cached = tryGetCachedResponse(scope)) data = *cached;
+    else if (m_playbackTransport) data = co_await m_playbackTransport->request(query, ct);
+    else data = co_await requestImpl(path, query, cookie, std::nullopt, QStringLiteral("GET"), true, ct);
+    if (ct.isCancellationRequested()) throw MusicException::cancelled();
+    const QJsonValue body = parseJson(data);
+    checkPlaybackCode(json::optionalInt(json::prop(body, "code")).value_or(200));
+    const auto tracks = json::array(json::prop(body, "data"));
+    if (tracks.isEmpty()) throw MusicException::invalidResponse();
+    const auto track = tracks.first();
+    const int code = json::optionalInt(json::prop(track, "code")).value_or(200);
+    const bool denied = code == -110 || code == 401 || code == 403;
+    if (!denied && code != 404) checkPlaybackCode(code);
+    const QUrl url = upgradeToHttps(QUrl(json::string(json::prop(track, "url"))));
+    if (!denied && url.isValid() && url.scheme() == QLatin1String("https") && !url.host().isEmpty()) {
+        const int br = json::optionalInt(json::prop(track, "br")).value_or(0);
         PlayableURL playable;
-        playable.url = standardUrl->toString(QUrl::FullyEncoded);
-        if (standardQuality) {
-            playable.quality = *standardQuality;
-        } else {
-            playable.quality.level = QualityLevel::Unknown;
-            playable.quality.isActual = true;
+        playable.url = url.toString(QUrl::FullyEncoded);
+        playable.quality.level = quality::fromAPIValue(json::string(json::prop(track, "level")));
+        if (br >= 1000) playable.quality.bitrate = br / 1000;
+        playable.quality.sampleRate = json::optionalInt(json::prop(track, "sr"));
+        playable.quality.isActual = true;
+        auto responseType = json::optionalString(json::prop(track, "type"));
+        if (!responseType) responseType = json::optionalString(json::prop(track, "encodeType"));
+        playable.quality.codec = codecName(responseType);
+        playable.sizeBytes = json::optionalLong(json::prop(track, "size"));
+        playable.isPreview = json::prop(track, "freeTrialInfo").isObject() || br == 128012 || br == 128018;
+        rememberPlaybackResponse(data, scope, attempt, generation);
+        if (!playable.isPreview) {
+            const int status = co_await probeStream(url, scope, attempt, ct);
+            if (status == 401 || status == 403 || status == 404 || status == 410)
+                throw MusicException(MusicErrorKind::StreamURLInvalid);
+            if (status == 429) throw MusicException::rateLimited();
+            if (status >= 500 && status <= 599)
+                throw MusicException::apiError(status, QStringLiteral("音频服务器暂时不可用"));
         }
-        playable.isPreview = standardIsPreview;
-        playable.sizeBytes = standardSizeBytes;
         co_return playable;
     }
+
+    const int fee = json::optionalInt(json::prop(track, "fee")).value_or(0);
+    if (denied || fee == 1 || fee == 4 || fee == 8)
+        throw MusicException(MusicErrorKind::PlaybackAccessDenied);
+    if (code == 404) throw MusicException::songUnavailable(QStringLiteral("网易云未提供该歌曲的音源"));
     throw MusicException::noPlayableURL();
 }
 
-Task<std::optional<QUrl>> NeteaseProvider::fetchMatchURL(
-    const QString& songID, const std::optional<QString>& source, CancellationToken ct)
+void NeteaseProvider::checkPlaybackCode(int code)
 {
-    QHash<QString, QString> query;
-    query.insert(QStringLiteral("id"), songID);
-    if (source && !source->isEmpty()) query.insert(QStringLiteral("source"), *source);
-    const QByteArray data = co_await ([&] { return request(QStringLiteral("/song/url/match"), query,
-        loadLoginCookie(), 240, QStringLiteral("GET"), true, ct); }());
-    const QJsonValue json = parseJson(data);
-    const std::optional<QString> urlString = json::optionalString(json::prop(json, "data"));
-    if (!urlString) co_return std::optional<QUrl>{};
-    const QUrl url(*urlString);
-    if (!url.isValid() || url.scheme().isEmpty()) co_return std::optional<QUrl>{};
-    co_return std::optional<QUrl>(url);
+    if (code == 200) return;
+    if (code == 405 || code == 429) throw MusicException::rateLimited();
+    if (code == 301 || code == 401 || code == 403) {
+        if (code != 301) noteSessionRejection();
+        throw MusicException::apiError(code, QStringLiteral("网易云拒绝了播放地址请求"));
+    }
+    throw MusicException::apiError(code, QStringLiteral("播放地址请求失败"));
+}
+
+void NeteaseProvider::removePlaybackResponseLocked(const QString& key)
+{
+    const auto it = m_responseCache.find(key);
+    if (it == m_responseCache.end()) return;
+    m_responseCacheBytes -= it->data.size();
+    m_responseCache.erase(it);
+}
+
+void NeteaseProvider::rememberPlaybackResponse(const QByteArray& data, const QString& scope,
+    quint64 attempt, int generation)
+{
+    std::lock_guard lock(m_cacheGate);
+    if (m_playbackRequests.value(scope) != attempt || generation != m_responseCacheGeneration) return;
+    const auto existing = m_responseCache.constFind(scope);
+    if (existing != m_responseCache.constEnd() && existing->expiresAt > QDateTime::currentDateTimeUtc()) return;
+    cacheResponseLocked(data, scope, 240);
 }
 
 QUrl NeteaseProvider::upgradeToHttps(const QUrl& url)
@@ -674,29 +681,40 @@ QUrl NeteaseProvider::upgradeToHttps(const QUrl& url)
     return upgraded;
 }
 
-Task<bool> NeteaseProvider::isStreamReachable(const QUrl& url, CancellationToken ct)
+Task<int> NeteaseProvider::probeStream(QUrl url, QString scope, quint64 attempt, CancellationToken ct)
 {
-    const QString key = url.toString(QUrl::FullyEncoded);
+    if (ct.isCancellationRequested()) throw MusicException::cancelled();
+    const auto now = QDateTime::currentDateTimeUtc();
     {
-        std::lock_guard<std::mutex> lock(m_reachGate);
-        const auto iterator = m_reachCache.constFind(key);
-        if (iterator != m_reachCache.constEnd()
-            && iterator.value().addSecs(reachCacheTtlSeconds) > QDateTime::currentDateTimeUtc()) {
-            co_return true;
-        }
+        std::lock_guard lock(m_cacheGate);
+        const auto entry = m_reachCache.constFind(scope);
+        if (entry != m_reachCache.constEnd() && entry->url == url && entry->expiresAt > now) co_return entry->status;
     }
-
     try {
-        const HTTPResponse response = co_await ([&] { return m_probeClient.get(url,
-            {{QStringLiteral("Range"), QStringLiteral("bytes=0-0")}}, probeTimeoutMs, ct); }());
-        const bool ok = response.statusCode >= 200 && response.statusCode <= 299;
-        if (ok) {
-            std::lock_guard<std::mutex> lock(m_reachGate);
-            m_reachCache.insert(key, QDateTime::currentDateTimeUtc());
+        HTTPRequest request;
+        request.url = url;
+        request.headers.insert(QStringLiteral("Range"), QStringLiteral("bytes=0-0"));
+        request.timeoutMs = probeTimeoutMs;
+        request.headersOnly = true;
+        int status;
+        if (m_playbackTransport) status = co_await m_playbackTransport->probe(url, ct);
+        else status = (co_await m_probeClient.send(std::move(request), ct)).statusCode;
+        if (ct.isCancellationRequested()) throw MusicException::cancelled();
+        if (status >= 200 && status <= 299) {
+            std::lock_guard lock(m_cacheGate);
+            if (m_playbackRequests.value(scope) == attempt) {
+                if (m_reachCache.size() >= responseCacheEntryLimit && !m_reachCache.contains(scope)) {
+                    auto oldest = std::min_element(m_reachCache.begin(), m_reachCache.end(),
+                        [](const auto& left, const auto& right) { return left.expiresAt < right.expiresAt; });
+                    if (oldest != m_reachCache.end()) m_reachCache.erase(oldest);
+                }
+                m_reachCache[scope] = {url, status, now.addSecs(reachCacheTtlSeconds)};
+            }
         }
-        co_return ok;
-    } catch (...) {
-        co_return false;
+        co_return status;
+    } catch (const MusicException& error) {
+        if (error.isCancelled() || ct.isCancellationRequested()) throw MusicException::cancelled();
+        co_return 0;
     }
 }
 
@@ -1097,6 +1115,15 @@ Task<QByteArray> NeteaseProvider::requestImpl(QString path,
         const int status = response.statusCode;
         const QByteArray data = response.body;
 
+        if (status == 502 && path == QLatin1String("/song/url/v1")) {
+            const QJsonObject detail = QJsonDocument::fromJson(data).object();
+            const QString transport = detail.value(QStringLiteral("playbackTransport")).toString();
+            if (transport == QLatin1String("timeout")) throw MusicException::requestTimeout();
+            if (transport == QLatin1String("network")) throw MusicException::networkUnavailable();
+            const int upstreamStatus = detail.value(QStringLiteral("playbackUpstreamStatus")).toInt();
+            if (upstreamStatus != 0) checkPlaybackCode(upstreamStatus);
+        }
+
         if (status == 301 || status == 403) {
             if (noteAuthRejection) noteSessionRejection();
             throw MusicException::apiError(
@@ -1232,6 +1259,11 @@ void NeteaseProvider::cacheResponse(
     if (ttlSeconds <= 0) return;
     std::lock_guard<std::mutex> lock(m_cacheGate);
     if (generation != m_responseCacheGeneration) return;
+    cacheResponseLocked(data, key, ttlSeconds);
+}
+
+void NeteaseProvider::cacheResponseLocked(const QByteArray& data, const QString& key, int ttlSeconds)
+{
     const auto existing = m_responseCache.constFind(key);
     if (existing != m_responseCache.constEnd()) m_responseCacheBytes -= existing->data.size();
     m_responseCache.insert(
@@ -1343,10 +1375,8 @@ void NeteaseProvider::clearCache()
         m_responseCacheGeneration += 1;
         m_responseCache.clear();
         m_responseCacheBytes = 0;
-    }
-    {
-        std::lock_guard<std::mutex> lock(m_reachGate);
         m_reachCache.clear();
+        m_playbackRequests.clear();
     }
     {
         std::lock_guard<std::mutex> lock(m_playlistGate);
@@ -1524,30 +1554,14 @@ std::optional<ArtistMV> NeteaseProvider::mapArtistMV(const QJsonValue& dict)
     return mv;
 }
 
-std::optional<QString> NeteaseProvider::codecName(
-    const std::optional<QString>& encodeType, const std::optional<QUrl>& url)
+std::optional<QString> NeteaseProvider::codecName(const std::optional<QString>& responseType)
 {
-    std::optional<QString> token;
-    if (encodeType && !encodeType->trimmed().isEmpty()) token = encodeType->trimmed();
-    if (!token && url) {
-        const QString suffix = QFileInfo(url->path()).suffix();
-        if (!suffix.isEmpty()) token = suffix;
-    }
-    if (!token || token->isEmpty()) return std::nullopt;
-
-    const QString lowered = token->toLower();
-    if (lowered == QLatin1String("mp3")) return QStringLiteral("MP3");
-    if (lowered == QLatin1String("aac") || lowered == QLatin1String("m4a")
-        || lowered == QLatin1String("m4b")) {
-        return QStringLiteral("AAC");
-    }
-    if (lowered == QLatin1String("flac")) return QStringLiteral("FLAC");
-    if (lowered == QLatin1String("alac")) return QStringLiteral("ALAC");
-    if (lowered == QLatin1String("opus")) return QStringLiteral("OPUS");
-    if (lowered == QLatin1String("wav") || lowered == QLatin1String("wave")) {
-        return QStringLiteral("WAV");
-    }
-    return token->toUpper();
+    if (!responseType) return std::nullopt;
+    const QString token = responseType->trimmed().toUpper();
+    const QStringList codecs{QStringLiteral("MP3"), QStringLiteral("AAC"), QStringLiteral("FLAC"),
+        QStringLiteral("ALAC"), QStringLiteral("OPUS"), QStringLiteral("PCM")};
+    if (codecs.contains(token)) return token;
+    return std::nullopt;
 }
 
 } // namespace ct

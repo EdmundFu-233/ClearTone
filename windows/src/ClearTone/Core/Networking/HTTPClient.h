@@ -36,6 +36,7 @@ struct HTTPRequest {
     QByteArray contentType;
     QHash<QString, QString> headers;
     int timeoutMs = 20000;
+    bool headersOnly = false;
 };
 
 class HTTPClient : public QObject {

@@ -59,7 +59,8 @@ assert widget_info['NSExtension']['NSExtensionPointIdentifier'] == 'com.apple.wi
 assert not list((app / 'PlugIns/ClearToneWidget.appex').rglob('node_modules'))
 
 # 版本号必须来自 build setting，而不是 XcodeGen 的 `1.0` 默认值
-assert info.get('CFBundleShortVersionString') == '27.1.0', info.get('CFBundleShortVersionString')
+assert info.get('CFBundleShortVersionString') == '27.1.1', info.get('CFBundleShortVersionString')
+assert widget_info.get('CFBundleShortVersionString') == info['CFBundleShortVersionString'], widget_info
 assert info.get('CFBundleVersion') == '1', info.get('CFBundleVersion')
 
 # **iOS 不得申请任何需要付费开发者账号的 entitlement。**

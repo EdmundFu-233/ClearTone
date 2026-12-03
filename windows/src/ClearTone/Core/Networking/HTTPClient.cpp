@@ -83,30 +83,35 @@ Awaitable<HTTPResponse> HTTPClient::send(HTTPRequest request, CancellationToken 
             state->ct = ct;
 
             const bool helperBacked = request.url.host() == QStringLiteral("127.0.0.1");
-            QObject::connect(reply, &QNetworkReply::finished, reply,
-                [reply, callback, state, helperBacked]() {
-                    if (state->completed) {
-                        reply->deleteLater();
-                        return;
-                    }
-                    state->completed = true;
-                    state->ct.unregisterCallback(state->cancelId);
+            const auto complete = [reply, callback, state, helperBacked, headersOnly = request.headersOnly]() {
+                if (state->completed) return;
+                state->completed = true;
+                state->ct.unregisterCallback(state->cancelId);
 
-                    HTTPResponse response;
-                    const QVariant status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute);
-                    response.statusCode = status.isValid() ? status.toInt() : 0;
-                    response.body = reply->readAll();
-                    const auto rawHeaders = reply->rawHeaderPairs();
-                    for (const auto& pair : rawHeaders) response.headers.append(pair);
+                HTTPResponse response;
+                const QVariant status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute);
+                response.statusCode = status.isValid() ? status.toInt() : 0;
+                if (!headersOnly) response.body = reply->readAll();
+                const auto rawHeaders = reply->rawHeaderPairs();
+                for (const auto& pair : rawHeaders) response.headers.append(pair);
 
-                    if (reply->error() != QNetworkReply::NoError && response.statusCode == 0) {
-                        callback(Result<HTTPResponse>::failure(
-                            mapReplyError(reply->error(), response.statusCode, helperBacked)));
-                    } else {
-                        callback(Result<HTTPResponse>::success(std::move(response)));
-                    }
-                    reply->deleteLater();
+                const auto error = reply->error();
+                if (headersOnly && !reply->isFinished()) reply->abort();
+                reply->deleteLater();
+                if (error != QNetworkReply::NoError && response.statusCode == 0) {
+                    callback(Result<HTTPResponse>::failure(
+                        mapReplyError(error, response.statusCode, helperBacked)));
+                } else {
+                    callback(Result<HTTPResponse>::success(std::move(response)));
+                }
+            };
+            QObject::connect(reply, &QNetworkReply::finished, reply, complete);
+            if (request.headersOnly) {
+                QObject::connect(reply, &QNetworkReply::metaDataChanged, reply, [reply, complete] {
+                    const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+                    if (status >= 200 && (status < 300 || status >= 400)) complete();
                 });
+            }
 
             if (ct.canBeCancelled()) {
                 state->cancelId = ct.registerCallback([reply, state, callback] {

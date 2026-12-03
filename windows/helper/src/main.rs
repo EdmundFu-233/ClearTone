@@ -62,13 +62,19 @@ fn format_cookies(jar: &HashMap<String, String>) -> String {
 }
 
 fn storage_root() -> std::path::PathBuf {
-    for key in ["CT_STORAGE_DIR", "CLEARTONE_TEST_STORAGE_DIR", "CLEARTONE_STORAGE_DIR"] {
+    for key in [
+        "CT_STORAGE_DIR",
+        "CLEARTONE_TEST_STORAGE_DIR",
+        "CLEARTONE_STORAGE_DIR",
+    ] {
         if let Some(path) = std::env::var_os(key).filter(|value| !value.is_empty()) {
             return path.into();
         }
     }
     let executable = std::env::current_exe().expect("cannot locate helper executable");
-    let directory = executable.parent().expect("helper executable has no directory");
+    let directory = executable
+        .parent()
+        .expect("helper executable has no directory");
     let root = if directory.file_name().is_some_and(|name| name == "helper") {
         directory.parent().unwrap_or(directory)
     } else {
@@ -98,6 +104,73 @@ fn form(pairs: &[(String, String)]) -> String {
     url::form_urlencoded::Serializer::new(String::new())
         .extend_pairs(pairs.iter().map(|(k, v)| (k.as_str(), v.as_str())))
         .finish()
+}
+
+enum UpstreamError {
+    Transport(reqwest::Error),
+    Http(StatusCode),
+    Invalid(String),
+}
+
+impl From<reqwest::Error> for UpstreamError {
+    fn from(error: reqwest::Error) -> Self {
+        if let Some(status) = error.status() {
+            Self::Http(status)
+        } else if error.is_decode() {
+            Self::Invalid("invalid upstream response".into())
+        } else {
+            Self::Transport(error.without_url())
+        }
+    }
+}
+
+impl From<String> for UpstreamError {
+    fn from(error: String) -> Self {
+        Self::Invalid(error)
+    }
+}
+
+impl From<&str> for UpstreamError {
+    fn from(error: &str) -> Self {
+        Self::Invalid(error.into())
+    }
+}
+
+impl UpstreamError {
+    fn reply(self, route: &str) -> Reply {
+        let message = "upstream request failed";
+        match self {
+            Self::Transport(error) => {
+                eprintln!("helper {route}: {error}");
+                if route == "/song/url/v1" {
+                    let kind = if error.is_timeout() {
+                        "timeout"
+                    } else {
+                        "network"
+                    };
+                    return (
+                        StatusCode::BAD_GATEWAY,
+                        Json(json!({
+                            "code":502,"message":message,"playbackTransport":kind
+                        })),
+                    );
+                }
+            }
+            Self::Http(status) => {
+                eprintln!("helper {route}: upstream HTTP {status}");
+                if route == "/song/url/v1" {
+                    return (
+                        StatusCode::BAD_GATEWAY,
+                        Json(json!({
+                            "code":502,"message":message,"playbackUpstreamStatus":status.as_u16()
+                        })),
+                    );
+                }
+            }
+            Self::Invalid(detail) => eprintln!("helper {route}: {detail}"),
+        }
+        fail(StatusCode::BAD_GATEWAY, message)
+    }
 }
 
 impl App {
@@ -140,7 +213,7 @@ impl App {
         }
     }
 
-    async fn key(&self) -> Result<Value, String> {
+    async fn key(&self) -> Result<Value, UpstreamError> {
         let mut saved = self.public_key.lock().await;
         if let Some(key) = saved.as_ref() {
             return Ok(key.clone());
@@ -170,13 +243,10 @@ impl App {
             .header("Content-Type", "application/x-www-form-urlencoded")
             .body(form(&fields))
             .send()
-            .await
-            .map_err(|e| e.to_string())?
-            .error_for_status()
-            .map_err(|e| e.to_string())?
+            .await?
+            .error_for_status()?
             .json()
-            .await
-            .map_err(|e| e.to_string())?;
+            .await?;
         let data = &response["data"];
         let encrypted = data["encryptedData"].as_str().ok_or("missing public key")?;
         let ts = data["timestamp"]
@@ -198,7 +268,7 @@ impl App {
         &self,
         mut endpoint: Endpoint,
         cookie: &str,
-    ) -> Result<(Value, Vec<String>), String> {
+    ) -> Result<(Value, Vec<String>), UpstreamError> {
         let mut jar = cookies(cookie);
         if endpoint.uri != "/api/register/anonimous"
             && !jar.contains_key("MUSIC_U")
@@ -310,8 +380,7 @@ impl App {
             )
             .body(form(&fields))
             .send()
-            .await
-            .map_err(|e| e.to_string())?;
+            .await?;
         let status = response.status();
         let set_cookies = response
             .headers()
@@ -319,9 +388,9 @@ impl App {
             .iter()
             .filter_map(|v| v.to_str().ok().map(str::to_owned))
             .collect::<Vec<_>>();
-        let raw = response.bytes().await.map_err(|e| e.to_string())?.to_vec();
+        let raw = response.bytes().await?.to_vec();
         if !status.is_success() {
-            return Err(format!("upstream HTTP {status}"));
+            return Err(UpstreamError::Http(status));
         }
         let raw = if endpoint.crypto == Crypto::Xeapi {
             crypto::decode_response(raw)?
@@ -456,10 +525,7 @@ async fn api(
             }
             (StatusCode::OK, Json(body))
         }
-        Err(e) => {
-            eprintln!("helper {}: {}", route, e);
-            fail(StatusCode::BAD_GATEWAY, "upstream request failed")
-        }
+        Err(error) => error.reply(&route),
     }
 }
 
@@ -548,7 +614,9 @@ mod tests {
     #[test]
     fn device_id_persists_in_selected_storage_root() {
         let root = std::env::temp_dir().join(format!(
-            "cleartone-device-test-{}-{}", std::process::id(), now_ms()
+            "cleartone-device-test-{}-{}",
+            std::process::id(),
+            now_ms()
         ));
         assert!(!root.exists());
         let first = device_id_at(&root);
@@ -569,6 +637,15 @@ mod tests {
         let jar = cookies("MUSIC_U=abc==; Path=/; HttpOnly; os=pc");
         assert_eq!(jar["MUSIC_U"], "abc==");
         assert!(!jar.contains_key("Path"));
+    }
+    #[test]
+    fn upstream_http_status_is_forwarded_only_for_playback() {
+        let (status, Json(playback)) =
+            UpstreamError::Http(StatusCode::FORBIDDEN).reply("/song/url/v1");
+        assert_eq!(status, StatusCode::BAD_GATEWAY);
+        assert_eq!(playback["playbackUpstreamStatus"], 403);
+        let (_, Json(login)) = UpstreamError::Http(StatusCode::FORBIDDEN).reply("/login/status");
+        assert!(login.get("playbackUpstreamStatus").is_none());
     }
     #[test]
     fn qr_is_a_png_data_url() {

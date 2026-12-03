@@ -8,12 +8,14 @@
 #include <QString>
 #include <QStringList>
 #include <QUrl>
+#include <QUuid>
 
 #include <functional>
 #include <optional>
 
 class QNetworkAccessManager;
 class QTimer;
+class QNetworkReply;
 
 namespace ct {
 
@@ -26,6 +28,8 @@ public:
         qint64 sizeBytes = 0;
         QDateTime cachedAt;
         std::optional<QDateTime> lastAccessedAt;
+        bool invalidated = false;
+        bool measuredBitrate = false;
     };
 
     struct CachedAudio {
@@ -39,7 +43,7 @@ public:
     static const QStringList& cacheFileExtensions();
     static AudioCacheManager& shared();
 
-    explicit AudioCacheManager(QString cacheDirectory);
+    explicit AudioCacheManager(QString cacheDirectory, std::function<QDateTime()> now = QDateTime::currentDateTimeUtc);
     ~AudioCacheManager();
 
     bool isEnabled() const { return m_isEnabled; }
@@ -59,13 +63,17 @@ public:
     std::optional<CachedAudio> cachedItem(const QString& songID);
     std::optional<CacheMeta> meta(const QString& songID) const;
     void setCurrentCachedSong(const std::optional<QString>& songID) { m_currentCachedSongID = songID; }
-    void cacheInBackground(const QString& songID, const QUrl& sourceURL, double durationSeconds = 0);
+    QUuid cacheInBackground(const QString& songID, const QUrl& sourceURL, double durationSeconds = 0);
+    void cancelCacheJob(const QUuid& id);
+    void invalidateDamagedItem(const QString& songID, const QUrl& expectedURL);
+    static bool hasInvalidHeader(const QUrl& file);
     void clearAll();
 
     std::function<void()> stateChanged;
 
 private:
     struct PendingCache {
+        QUuid id = QUuid::createUuid();
         QString songID;
         QUrl sourceURL;
         double durationSeconds = 0;
@@ -88,13 +96,15 @@ private:
 
     QString m_cacheDirectory;
     QString m_indexPath;
+    std::function<QDateTime()> m_now;
     QHash<QString, CacheMeta> m_index;
     QSet<QString> m_cachedSongIDs;
     QSet<QString> m_cachingSongIDs;
     QQueue<PendingCache> m_pending;
 
     bool m_isEnabled = true;
-    bool m_isRunning = false;
+    std::optional<PendingCache> m_runningJob;
+    QNetworkReply* m_runningReply = nullptr;
     quint64 m_clearGeneration = 0;
     std::optional<QString> m_currentCachedSongID;
     bool m_indexDirty = false;

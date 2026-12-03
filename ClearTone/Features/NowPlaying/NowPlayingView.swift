@@ -195,7 +195,7 @@ struct NowPlayingView: View {
         if case .failed(_, let reason) = player.playbackState {
             VStack(spacing: 8) {
                 Text(reason).font(.caption).multilineTextAlignment(.center)
-                Button("重新播放", systemImage: "arrow.clockwise") { player.playCurrent() }
+                Button("重新播放", systemImage: "arrow.clockwise") { player.resume() }
                     .buttonStyle(.bordered)
             }.foregroundStyle(.white.opacity(0.85))
         } else if player.playbackState.isLoading || player.playbackState.isBuffering {

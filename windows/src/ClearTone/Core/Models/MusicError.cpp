@@ -19,8 +19,11 @@ QString buildMessage(MusicErrorKind kind, const QString& detail, int code)
         return QStringLiteral("请求过于频繁，请稍后再试");
     case MusicErrorKind::SongUnavailable:
         return QStringLiteral("歌曲不可用：%1").arg(detail);
-    case MusicErrorKind::NoPlayableURL:
-        return QStringLiteral("无法获取播放地址，可能没有播放权限");
+    case MusicErrorKind::NoPlayableURL: return QStringLiteral("暂时无法获取播放地址");
+    case MusicErrorKind::PlaybackAccessDenied: return QStringLiteral("此账号没有该歌曲的播放权限");
+    case MusicErrorKind::StreamURLInvalid: return QStringLiteral("播放地址已失效，请重新获取");
+    case MusicErrorKind::PlaybackStalled: return QStringLiteral("音频缓冲超时，请重试");
+    case MusicErrorKind::DamagedAudioCache: return QStringLiteral("本地音频缓存损坏，需要联网重新加载");
     case MusicErrorKind::ApiError:
         return QStringLiteral("接口错误 (%1)：%2").arg(code).arg(detail);
     case MusicErrorKind::HelperProcessUnavailable:
@@ -63,6 +66,9 @@ QString MusicException::userFacingMessage() const
 bool MusicException::isRetryable() const
 {
     switch (m_kind) {
+    case MusicErrorKind::StreamURLInvalid:
+    case MusicErrorKind::PlaybackStalled:
+    case MusicErrorKind::DamagedAudioCache:
     case MusicErrorKind::NetworkUnavailable:
     case MusicErrorKind::RateLimited:
     case MusicErrorKind::HelperProcessTimeout:

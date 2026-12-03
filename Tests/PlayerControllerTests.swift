@@ -36,19 +36,35 @@ actor GatedProvider: MusicProvider {
     let identifier = "gated-test"
     let displayName = "Gated Test"
 
-    private let gate: ManualGate
-    private let url: URL
-    private(set) var callCount = 0
+    struct Request: Sendable, Equatable {
+        let songID: String
+        let quality: AudioQuality.QualityLevel
+        let forceRefresh: Bool
+    }
+
+    private let respond: @Sendable (Request, Int) async throws -> PlayableURL
+    private(set) var requests: [Request] = []
+    var callCount: Int { requests.count }
 
     init(gate: ManualGate, url: URL) {
-        self.gate = gate
-        self.url = url
+        self.respond = { _, _ in
+            await gate.wait()
+            return PlayableURL(url: url, quality: AudioQuality(level: .exhigh, bitrate: 320, isActual: true))
+        }
+    }
+
+    init(respond: @escaping @Sendable (Request, Int) async throws -> PlayableURL) {
+        self.respond = respond
     }
 
     func fetchPlayableURL(songID: String, quality: AudioQuality.QualityLevel) async throws -> PlayableURL {
-        callCount += 1
-        await gate.wait()
-        return PlayableURL(url: url, quality: AudioQuality(level: .exhigh, bitrate: 320, isActual: true))
+        try await fetchPlayableURL(songID: songID, quality: quality, forceRefresh: false)
+    }
+
+    func fetchPlayableURL(songID: String, quality: AudioQuality.QualityLevel, forceRefresh: Bool) async throws -> PlayableURL {
+        let request = Request(songID: songID, quality: quality, forceRefresh: forceRefresh)
+        requests.append(request)
+        return try await respond(request, requests.count)
     }
 
     func fetchQRCodeKey() async throws -> String { throw MusicError.unknown("unsupported") }

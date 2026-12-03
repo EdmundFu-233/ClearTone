@@ -19,18 +19,20 @@ final class AudioCacheManager: ObservableObject {
     /// 缓存元数据
     struct CacheMeta: Codable {
         var formatName: String     // 例如 "OPUS"
-        var bitrateKbps: Int       // 实测平均码率
+        var bitrateKbps: Int?      // 实测平均码率
         var sizeBytes: Int64
         var cachedAt: Date
         /// 最后一次被播放命中的时间。用于真正的 LRU 淘汰 ——
         /// 原实现只用 mtime（写入时设定），导致最常听的歌反而最早被淘汰。
         var lastAccessedAt: Date?
+        var invalidated: Bool?
+        var measuredOutput: Bool?
+
     }
 
     struct CachedAudio {
         let url: URL
-        let formatName: String
-        let bitrateKbps: Int
+        let bitrateKbps: Int?
     }
 
     /// 转码中的临时文件前缀。进程被杀时 defer 不会执行，残留文件靠这里识别并清扫。
@@ -45,48 +47,41 @@ final class AudioCacheManager: ObservableObject {
     /// 目标码率（受约束 VBR），单位 bit/s。`static` 是因为下载/转码跑在
     /// 后台任务里，读不到 MainActor 隔离的实例属性。
     nonisolated static let defaultTargetBitrate = 128_000
-    nonisolated private static var cacheFormatName: String {
-        #if os(iOS)
-        "AAC"
-        #else
-        "OPUS"
-        #endif
+    enum CacheFormat: Sendable {
+        case opusCAF
+        case aacM4A
+
+        var name: String { self == .aacM4A ? "AAC" : "OPUS" }
+        var fileExtension: String { self == .aacM4A ? "m4a" : "caf" }
+
+        func contains(_ url: URL) -> Bool {
+            url.pathExtension.lowercased() == fileExtension
+                && !url.lastPathComponent.hasPrefix(AudioCacheManager.tempPrefix)
+        }
+
+        static var platform: Self {
+            #if os(iOS)
+            .aacM4A
+            #else
+            .opusCAF
+            #endif
+        }
     }
+
     /// 缓存上限，超出后按最久未播放淘汰
     private let maxCacheBytes: Int64 = 1_500_000_000
-    /// 缓存文件扩展名 —— **唯一**的格式来源，与转码器实际写出的容器一一对应：
-    /// macOS 走 `afconvert -f caff -d opus`（CAF），iOS 走
-    /// `AVAssetExportPresetAppleM4A`（M4A）。AVPlayer 靠扩展名判定容器，
-    /// 写错会直接播不出来。
-    nonisolated static var cacheFileExtension: String {
-        #if os(iOS)
-        "m4a"
-        #else
-        "caf"
-        #endif
-    }
+    nonisolated static var cacheFileExtension: String { CacheFormat.platform.fileExtension }
+    nonisolated static func isCacheFile(_ url: URL) -> Bool { CacheFormat.platform.contains(url) }
 
-    /// 是否是「正式缓存文件」：扩展名等于**当前平台**的 `cacheFileExtension`，
-    /// 且不是转码残留的 `tmp-` 临时文件。
-    ///
-    /// 扫描/淘汰两处都必须走这里。原先两处各写死 `.caf`，
-    /// 而 iOS 实际写的是 `.m4a` —— 结果是 iOS 上 `refreshIndex`
-    /// 每次启动都筛出 0 个文件、把整个索引当「已被系统清理」删光，
-    /// `trimIfNeeded` 也找不到任何可淘汰项，容量上限形同虚设。
-    nonisolated static func isCacheFile(_ url: URL) -> Bool {
-        url.pathExtension.lowercased() == cacheFileExtension.lowercased()
-            && !url.lastPathComponent.hasPrefix(tempPrefix)
-    }
-
-    /// 「清除缓存」要删哪些文件。正在播放的缓存文件必须排除：
-    /// AVPlayer 还挂着它，删掉预缓冲窗口立刻失败、播放中断。
-    /// `trimIfNeeded` / `purgeExpired` 都跳过它，clearAll 是唯一没跳的删除路径。
+    /// 「清除缓存」保留正在被 AVPlayer 读取的文件。
     nonisolated static func cacheClearDeletionTargets(in urls: [URL], protecting protectedSongID: String?) -> [URL] {
         guard let protectedSongID else { return urls }
         return urls.filter { $0.deletingPathExtension().lastPathComponent != protectedSongID }
     }
 
-private let cacheDirectory: URL
+    private let cacheDirectory: URL
+    private let now: () -> Date
+    private let format: CacheFormat
     private var index: [String: CacheMeta] = [:]
 
     /// 「清除缓存」代数。在途的缓存任务完成后要校验它，
@@ -102,19 +97,31 @@ private let cacheDirectory: URL
 
     /// 下载 + 转码实现。生产走系统转码器；测试可注入桩，
     /// 以便离线驱动缓存队列（清除竞态、标记归属这类状态机只有真跑才测得到）。
-    typealias CacheBuilder = @Sendable (URL, URL, Int) async throws -> (bitrateKbps: Int, sizeBytes: Int64)
+    typealias CacheBuilder = @Sendable (URL, URL, Int) async throws -> (bitrateKbps: Int?, sizeBytes: Int64)
     private let buildCache: CacheBuilder
 
     /// 生产实例：缓存落在系统 Caches 目录
     private convenience init() {
-        let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first!
+        let base: URL
+        if let testRoot = ProcessInfo.processInfo.environment["CLEARTONE_TEST_STORAGE_DIR"], !testRoot.isEmpty {
+            base = URL(fileURLWithPath: testRoot, isDirectory: true)
+        } else {
+            base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first!
+        }
         self.init(cacheDirectory: base.appendingPathComponent("ClearTone/AudioCache", isDirectory: true))
     }
 
     /// 指定缓存目录（测试注入临时目录，不碰真实的缓存目录）。
-    init(cacheDirectory: URL, buildCache: CacheBuilder? = nil) {
+    init(
+        cacheDirectory: URL, format: CacheFormat = .platform, now: @escaping () -> Date = Date.init,
+        buildCache: CacheBuilder? = nil
+    ) {
         self.cacheDirectory = cacheDirectory
-        self.buildCache = buildCache ?? Self.downloadAndTranscode
+        self.format = format
+        self.now = now
+        self.buildCache = buildCache ?? { source, destination, target in
+            try await Self.downloadAndTranscode(sourceURL: source, destination: destination, targetBitrate: target, format: format)
+        }
         try? FileManager.default.createDirectory(at: cacheDirectory, withIntermediateDirectories: true)
         refreshIndex()
     }
@@ -122,10 +129,7 @@ private let cacheDirectory: URL
     // MARK: - 查询
 
     func cachedItem(for songID: String) -> CachedAudio? {
-        guard let meta = index[songID] else { return nil }
-        // 过期条目一律当作没缓存：宁可直接重新拉流，也不要放一个
-        // 可能已被系统清理、或内容早已过期的文件。
-        guard !AudioCacheRetentionPolicy.isExpired(cachedAt: meta.cachedAt) else { return nil }
+        guard let meta = meta(for: songID) else { return nil }
         let url = fileURL(for: songID)
         guard FileManager.default.fileExists(atPath: url.path) else {
             // 文件被外部清理（系统回收缓存目录 / 用户手删）：索引项必须一起剔除。
@@ -135,7 +139,7 @@ private let cacheDirectory: URL
             return nil
         }
         touchAccess(songID: songID)
-        return CachedAudio(url: url, formatName: meta.formatName, bitrateKbps: meta.bitrateKbps)
+        return CachedAudio(url: url, bitrateKbps: meta.bitrateKbps)
     }
 
     /// 索引里的条目元信息。**过期条目返回 nil** ——
@@ -144,8 +148,10 @@ private let cacheDirectory: URL
     /// 它读的是索引而不是 `cachedItem`。只给读路径加过期判断的话，
     /// 播放栏会在条目已过期、实际走的是在线流时仍然显示「OPUS 缓存」。
     func meta(for songID: String) -> CacheMeta? {
-        guard let meta = index[songID],
-              !AudioCacheRetentionPolicy.isExpired(cachedAt: meta.cachedAt) else { return nil }
+        guard var meta = index[songID],
+              meta.invalidated != true,
+              !AudioCacheRetentionPolicy.isExpired(cachedAt: meta.cachedAt, now: now()) else { return nil }
+        if format == .aacM4A, meta.measuredOutput != true { meta.bitrateKbps = nil }
         return meta
     }
 
@@ -160,31 +166,36 @@ private let cacheDirectory: URL
         currentCachedSongID = songID
     }
 
-    // MARK: - 写入
-
-    /// 后台把在线音频转码并缓存；重复调用 / 已缓存 / 试听源都会自动跳过
-    func cacheInBackground(songID: String, sourceURL: URL) {
-        guard isEnabled, !songID.isEmpty, !sourceURL.isFileURL else { return }
-        guard !cachedSongIDs.contains(songID), !cachingSongIDs.contains(songID) else { return }
-        guard hasSufficientDiskSpace() else {
-            CTLog.general.warning("磁盘空间不足，跳过缓存: \(songID)")
-            return
+    /// 仅对已经从播放器解绑、且确认为坏文件的条目调用。
+    func invalidateDamagedItem(for songID: String, url: URL) {
+        guard currentCachedSongID != songID, url == fileURL(for: songID), index[songID] != nil else { return }
+        if removeCacheFile(at: url) {
+            dropIndexEntry(songID)
+        } else {
+            index[songID]?.invalidated = true
+            cachedSongIDs.remove(songID)
         }
-
-        cachingSongIDs.insert(songID)
-        pendingCaches.append(PendingCache(
-            songID: songID, sourceURL: sourceURL, generation: clearGeneration
-        ))
-        pumpCacheQueue()
+        persistIndex()
     }
 
-    /// 等待中的缓存任务。
-    ///
-    /// 之前每首歌各自 `Task(priority: .utility)`：连续切 30 首歌就会同时跑
-    /// 30 个下载 + 30 个 afconvert 进程，既抢播放的连接与 CPU，也可能把盘写满。
-    /// 串行化之后一次只处理一首。
-    ///
-    /// 带 `id` 是因为「完成状态」不能按歌曲 id 认领（见 `finishCacheJob`）。
+    // MARK: - 写入
+
+    /// 返回任务标识，播放被打断时可有针对性地取消整曲下载。
+    @discardableResult
+    func cacheInBackground(songID: String, sourceURL: URL) -> UUID? {
+        guard isEnabled, !songID.isEmpty, !sourceURL.isFileURL, currentCachedSongID != songID,
+              cachedItem(for: songID) == nil, !cachingSongIDs.contains(songID) else { return nil }
+        guard hasSufficientDiskSpace() else {
+            CTLog.general.warning("磁盘空间不足，跳过缓存: \(songID)")
+            return nil
+        }
+        let job = PendingCache(songID: songID, sourceURL: sourceURL, generation: clearGeneration)
+        cachingSongIDs.insert(songID)
+        pendingCaches.append(job)
+        pumpCacheQueue()
+        return job.id
+    }
+
     private struct PendingCache {
         let id = UUID()
         let songID: String
@@ -193,72 +204,61 @@ private let cacheDirectory: URL
     }
 
     private var pendingCaches: [PendingCache] = []
-    private var isRunningCache = false
-    /// 当前在跑的任务 id。`clearAll` 后同一首歌可能立刻重新入队，
-    /// 收尾时靠它区分「我是不是正在跑的那个」。
-    private var runningJobID: UUID?
-    /// 在途的下载+转码任务句柄，`clearAll` 时取消 —— 否则清除缓存后
-    /// 它还会把整首歌下载并转码完再丢弃（几十 MB 磁盘/网络 + CPU 白耗）。
+    private var runningJob: PendingCache?
     private var runningCacheTask: Task<Void, Never>?
 
+    func cancelCacheJob(_ id: UUID) {
+        if let index = pendingCaches.firstIndex(where: { $0.id == id }) {
+            cachingSongIDs.remove(pendingCaches.remove(at: index).songID)
+        } else if runningJob?.id == id {
+            runningCacheTask?.cancel()
+        }
+    }
+
     private func pumpCacheQueue() {
-        guard !isRunningCache, !pendingCaches.isEmpty else { return }
-        isRunningCache = true
+        guard runningJob == nil, !pendingCaches.isEmpty else { return }
         let job = pendingCaches.removeFirst()
-        runningJobID = job.id
-        let destination = fileURL(for: job.songID)
-        let builder = buildCache
-
-        runningCacheTask = Task(priority: .utility) { [weak self] in
-            // 无论成功失败都要清状态并推进队列，否则「缓存中」永久亮着、队列不再前进
-            defer { Task { @MainActor in self?.finishCacheJob(job.id, songID: job.songID) } }
-
-            let result: (bitrateKbps: Int, sizeBytes: Int64)
-            do {
-                result = try await builder(job.sourceURL, destination, Self.defaultTargetBitrate)
-            } catch {
-                CTLog.general.warning("音频缓存失败 [\(job.songID)]: \(CTLog.sanitize(error.localizedDescription))")
-                return
+        runningJob = job
+        let staged = cacheDirectory.appendingPathComponent("\(Self.tempPrefix)\(job.id).\(format.fileExtension)")
+        runningCacheTask = Task(priority: .utility) { [weak self, buildCache] in
+            defer {
+                try? FileManager.default.removeItem(at: staged)
+                self?.finishCacheJob(job)
             }
+            do {
+                try Task.checkCancellation()
+                let result = try await buildCache(job.sourceURL, staged, Self.defaultTargetBitrate)
+                try Task.checkCancellation()
+                guard let self, job.generation == clearGeneration, currentCachedSongID != job.songID else { return }
+                guard result.sizeBytes > 0 else { throw MusicError.invalidResponse }
 
-            await MainActor.run {
-                guard let self else { return }
-                // 清除缓存发生在转码期间：把刚写的文件删掉，不要让条目复活
-                guard job.generation == self.clearGeneration else {
-                    try? FileManager.default.removeItem(at: destination)
-                    CTLog.general.info("丢弃已过期的缓存结果: \(job.songID)")
-                    return
+                let destination = fileURL(for: job.songID)
+                // 同目录 rename 原子替换过期文件。取消后的 builder 只可能留下临时文件。
+                let resultCode = staged.path.withCString { source in
+                    destination.path.withCString { target in rename(source, target) }
                 }
-                self.index[job.songID] = CacheMeta(
-                    formatName: Self.cacheFormatName,
-                    bitrateKbps: result.bitrateKbps,
-                    sizeBytes: result.sizeBytes,
-                    cachedAt: Date(),
-                    lastAccessedAt: Date()
+                guard resultCode == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+                let timestamp = now()
+                index[job.songID] = CacheMeta(
+                    formatName: format.name, bitrateKbps: result.bitrateKbps,
+                    sizeBytes: result.sizeBytes, cachedAt: timestamp, lastAccessedAt: timestamp,
+                    measuredOutput: true
                 )
-                self.cachedSongIDs.insert(job.songID)
-                self.persistIndexSoon()
-                // 超龄条目先清，再按容量淘汰 ——
-                // 不然一个 7 天前的老条目会占着容量名额被 LRU 反复「保护」
-                self.purgeExpired()
-                self.trimIfNeeded()
-                CTLog.general.info("音频缓存完成: \(job.songID) \(Self.cacheFormatName) \(result.bitrateKbps)kbps (\(result.sizeBytes) bytes)")
+                persistIndex()
+                cachedSongIDs.insert(job.songID)
+                purgeExpired()
+                trimIfNeeded()
+            } catch {
+                if !Task.isCancelled {
+                    CTLog.general.warning("音频缓存失败 [\(job.songID)]: \(CTLog.sanitize(error.localizedDescription))")
+                }
             }
         }
     }
 
-    /// 一首缓存任务结束（成功 / 失败 / 被丢弃）：清状态并推进队列。
-    ///
-    /// 清除标记只在「正在跑的还是这个任务」时移除。`clearAll` 之后同一首歌
-    /// 会立刻重新入队并立起自己的「缓存中」标记，旧任务的收尾绝不能把它抹掉 ——
-    /// 抹掉的话界面显示「未缓存」，同曲再次入队可以通过去重守卫，
-    /// 同一首歌会被重复下载、转码两遍。
-    private func finishCacheJob(_ jobID: UUID, songID: String) {
-        if runningJobID == jobID {
-            cachingSongIDs.remove(songID)
-            runningJobID = nil
-        }
-        isRunningCache = false
+    private func finishCacheJob(_ job: PendingCache) {
+        if job.generation == clearGeneration { cachingSongIDs.remove(job.songID) }
+        runningJob = nil
         runningCacheTask = nil
         pumpCacheQueue()
     }
@@ -272,8 +272,6 @@ private let cacheDirectory: URL
         // 在途任务也取消：不取消的话它会继续下载+转码整首歌，
         // 完成后才发现代次不匹配，白耗网络、CPU 与临时磁盘
         runningCacheTask?.cancel()
-        runningCacheTask = nil
-        runningJobID = nil
         // 正在播放的缓存文件必须留下：AVPlayer 还挂着它，删掉会让预缓冲窗口失败、
         // 播放中断。保留它的索引项，播放栏也才能继续显示「本地缓存」。
         let protectedID = currentCachedSongID
@@ -290,14 +288,14 @@ private let cacheDirectory: URL
                 // 用户刚点的「清除缓存」在重启后自己长回来，容量也不对。
                 // 留着条目，下一轮清理/淘汰还会再试。
                 let id = file.deletingPathExtension().lastPathComponent
-                if Self.isCacheFile(file), let meta = previousIndex[id] {
+                if format.contains(file), let meta = previousIndex[id] {
                     keptIndex[id] = meta
                 }
                 continue
             }
         }
         index = keptIndex
-        cachedSongIDs = Set(keptIndex.keys)
+        cachedSongIDs = Set(keptIndex.filter { $0.value.invalidated != true }.keys)
         // 删完再落盘：目标里包含 index.json，先写会被随后的删除抹掉
         persistIndex()
     }
@@ -305,7 +303,7 @@ private let cacheDirectory: URL
     // MARK: - 私有
 
     private func fileURL(for songID: String) -> URL {
-        cacheDirectory.appendingPathComponent("\(songID).\(Self.cacheFileExtension)")
+        cacheDirectory.appendingPathComponent("\(songID).\(format.fileExtension)")
     }
 
     /// 从索引里剔除一条并调度落盘（文件已确认不存在时用）
@@ -325,7 +323,7 @@ private let cacheDirectory: URL
         do {
             try FileManager.default.removeItem(at: url)
             return true
-        } catch let error as CocoaError where error.code == .fileNoSuchFile {
+        } catch let error as CocoaError where error.code == .fileNoSuchFile || error.code == .fileReadNoSuchFile {
             // 本来就不在：视作已删除
             return true
         } catch {
@@ -383,7 +381,7 @@ private let cacheDirectory: URL
             try? FileManager.default.removeItem(at: file)
         }
 
-        let realFiles = listing.filter { Self.isCacheFile($0) }
+        let realFiles = listing.filter(format.contains)
         var present = Set<String>()
         for file in realFiles {
             let id = file.deletingPathExtension().lastPathComponent
@@ -392,17 +390,16 @@ private let cacheDirectory: URL
             if index[id] == nil,
                let size = (try? file.resourceValues(forKeys: [.fileSizeKey]))?.fileSize {
                 index[id] = CacheMeta(
-                    // 码率只能按目标值猜：孤儿条目没有实测值可读。
-                    // 与 `defaultTargetBitrate` 保持一致（128kbps）。
-                    formatName: Self.cacheFormatName, bitrateKbps: Self.defaultTargetBitrate / 1000,
+                    formatName: format.name, bitrateKbps: nil,
                     sizeBytes: Int64(size),
-                    cachedAt: Date(), lastAccessedAt: nil
+                    cachedAt: (try? file.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? now(),
+                    lastAccessedAt: nil
                 )
             }
         }
         // 文件被系统清理 / 手动删除时同步剔除索引
         index = index.filter { present.contains($0.key) }
-        cachedSongIDs = Set(index.keys)
+        cachedSongIDs = Set(index.filter { $0.value.invalidated != true }.keys)
         // 无条件落盘：筛选后索引可能**变成空的**（系统把缓存文件清光），
         // 而旧条件 `index.isEmpty == false` 恰好在这种时候不写，于是盘上
         // 留下一份指向已不存在文件的过期 index.json。
@@ -423,7 +420,7 @@ private let cacheDirectory: URL
     @discardableResult
     private func purgeExpired() -> Int {
         let expired = AudioCacheRetentionPolicy.expiredIDs(
-            cachedAtByID: index.mapValues(\.cachedAt)
+            cachedAtByID: index.mapValues(\.cachedAt), now: now()
         )
         guard !expired.isEmpty else { return 0 }
         var removed = 0
@@ -446,7 +443,7 @@ private let cacheDirectory: URL
 
     private func touchAccess(songID: String) {
         guard var meta = index[songID] else { return }
-        let now = Date()
+        let now = now()
         let last = meta.lastAccessedAt ?? meta.cachedAt
         guard now.timeIntervalSince(last) >= accessTouchInterval else { return }
         meta.lastAccessedAt = now
@@ -462,7 +459,7 @@ private let cacheDirectory: URL
         // 先把元数据取出来再排序。原先在比较器里逐次 stat()，
         // 500 个文件时比较器被调用约 4500 次 = 4500 次系统调用，且发生在主线程。
         let entries: [(id: String, url: URL, meta: CacheMeta)] = files.compactMap { file in
-            guard Self.isCacheFile(file) else { return nil }
+            guard format.contains(file) else { return nil }
             let id = file.deletingPathExtension().lastPathComponent
             guard let meta = index[id] else { return nil }
             return (id, file, meta)
@@ -500,50 +497,88 @@ private let cacheDirectory: URL
     // MARK: - 下载 + 转码（后台执行）
 
     private nonisolated static func downloadAndTranscode(
-        sourceURL: URL,
-        destination: URL,
-        targetBitrate: Int
-    ) async throws -> (bitrateKbps: Int, sizeBytes: Int64) {
-        let (tempFile, response) = try await downloadSession.download(from: sourceURL)
+        sourceURL: URL, destination: URL, targetBitrate: Int, format: CacheFormat
+    ) async throws -> (bitrateKbps: Int?, sizeBytes: Int64) {
+        let (download, response) = try await downloadSession.download(from: sourceURL)
+        defer { try? FileManager.default.removeItem(at: download) }
+        try Task.checkCancellation()
         guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
             throw MusicError.unknown("缓存下载失败")
         }
-        defer { try? FileManager.default.removeItem(at: tempFile) }
 
-        let sourceDuration = ((try? await AVURLAsset(url: tempFile).load(.duration))?.seconds) ?? 0
+        let input = destination.deletingLastPathComponent()
+            .appendingPathComponent("\(Self.tempPrefix)\(UUID())")
+            .appendingPathExtension(try downloadFileExtension(download, mimeType: response.mimeType))
+        try FileManager.default.moveItem(at: download, to: input)
+        defer { try? FileManager.default.removeItem(at: input) }
 
-        let tempOutput = destination.deletingLastPathComponent()
-            .appendingPathComponent("\(Self.tempPrefix)\(UUID().uuidString).\(Self.cacheFileExtension)")
-        defer { try? FileManager.default.removeItem(at: tempOutput) }
+        #if os(macOS)
+        if format == .opusCAF {
+            try await runAfconvert(input: input, output: destination, targetBitrate: targetBitrate)
+            return try await measureOutput(destination)
+        }
+        #endif
+        return try await exportM4A(input: input, output: destination)
+    }
 
-        #if os(iOS)
-        guard let export = AVAssetExportSession(asset: AVURLAsset(url: tempFile), presetName: AVAssetExportPresetAppleM4A) else {
+    /// URLSession 下载的临时文件没有媒体扩展名。优先匹配容器头，兼容无后缀
+    /// 或后缀与内容不符的 CDN。媒体格式是否可解码最终由系统转码器判定。
+    nonisolated static func downloadFileExtension(_ file: URL, mimeType: String?) throws -> String {
+        let handle = try FileHandle(forReadingFrom: file)
+        defer { try? handle.close() }
+        let bytes = [UInt8](try handle.read(upToCount: 12) ?? Data())
+        if bytes.starts(with: "fLaC".utf8) { return "flac" }
+        if bytes.dropFirst(4).starts(with: "ftyp".utf8) { return "m4a" }
+        if bytes.starts(with: "caff".utf8) { return "caf" }
+        if bytes.starts(with: "OggS".utf8) { return "ogg" }
+        if bytes.starts(with: "RIFF".utf8), bytes.dropFirst(8).starts(with: "WAVE".utf8) { return "wav" }
+        switch mimeType {
+        case "audio/flac", "audio/x-flac": return "flac"
+        case "audio/mp4", "audio/m4a", "audio/x-m4a": return "m4a"
+        case "audio/aac": return "aac"
+        case "audio/mpeg": return "mp3"
+        default: break
+        }
+        if bytes.starts(with: "ID3".utf8) { return "mp3" }
+        if bytes.count >= 2, bytes[0] == 0xff, bytes[1] & 0xe0 == 0xe0 {
+            return bytes[1] & 0xf6 == 0xf0 ? "aac" : "mp3"
+        }
+        return "audio"
+    }
+
+    nonisolated static func exportM4A(input: URL, output: URL) async throws -> (bitrateKbps: Int?, sizeBytes: Int64) {
+        let asset = AVURLAsset(url: input)
+        guard let export = AVAssetExportSession(asset: asset, presetName: AVAssetExportPresetAppleM4A) else {
             throw MusicError.unknown("无法建立音频缓存")
         }
-        export.outputURL = tempOutput
-        export.outputFileType = .m4a
-        await export.export()
-        guard export.status == .completed else { throw export.error ?? MusicError.unknown("音频缓存失败") }
-        #else
-        try await runAfconvert(input: tempFile, output: tempOutput, targetBitrate: targetBitrate)
-        #endif
-
-        if FileManager.default.fileExists(atPath: destination.path) {
-            _ = try FileManager.default.replaceItemAt(destination, withItemAt: tempOutput)
+        if #available(iOS 18, macOS 15, *) {
+            try await export.export(to: output, as: .m4a)
         } else {
-            try FileManager.default.moveItem(at: tempOutput, to: destination)
+            export.outputURL = output
+            export.outputFileType = .m4a
+            await export.export()
+            guard export.status == .completed else { throw export.error ?? MusicError.unknown("音频缓存失败") }
         }
+        try Task.checkCancellation()
+        return try await measureOutput(output)
+    }
 
-        let size = ((try? FileManager.default.attributesOfItem(atPath: destination.path)[.size]) as? NSNumber)?.int64Value ?? 0
-        let actualKbps = sourceDuration > 0
-            ? Int((Double(size) * 8 / sourceDuration / 1000).rounded())
-            : targetBitrate / 1000
-        return (actualKbps, size)
+    private nonisolated static func measureOutput(_ url: URL) async throws -> (bitrateKbps: Int?, sizeBytes: Int64) {
+        let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
+        let asset = AVURLAsset(url: url)
+        if let bitrate = await PlaybackAudioFormat.inspect(asset)?.bitrateKbps {
+            return (bitrate, Int64(size))
+        }
+        let duration = (try? await asset.load(.duration))?.seconds
+        let bitrate = duration.flatMap { $0 > 0 ? PlaybackAudioFormat.kilobitsPerSecond(Double(size) * 8 / $0) : nil }
+        return (bitrate, Int64(size))
     }
 
     /// 下载用专用 session：URLSession.shared 没有资源超时，下载卡死会让「缓存中」永久卡住
     private nonisolated static let downloadSession: URLSession = {
-        let config = URLSessionConfiguration.default
+        let config = URLSessionConfiguration.ephemeral
+        config.urlCache = nil
+        config.requestCachePolicy = .reloadIgnoringLocalCacheData
         config.timeoutIntervalForRequest = 30
         config.timeoutIntervalForResource = 300
         config.httpMaximumConnectionsPerHost = 2   // 不要和播放流抢连接池

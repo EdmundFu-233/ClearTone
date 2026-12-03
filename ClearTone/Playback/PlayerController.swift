@@ -170,14 +170,15 @@ public final class PlayerController: ObservableObject {
     /// 它们变化时本属性随之变化，读它的视图本来就会重算。
     public var playingSourceInfo: PlayingSourceInfo? {
         let song = currentSong
-        let meta = song.flatMap { AudioCacheManager.shared.meta(for: $0.id) }
+        let requested = song.flatMap { $0.source == .netease ? effectiveQuality(for: $0.id) : nil }
+        let meta = song.flatMap { audioCache.meta(for: $0.id) }
         return PlayingSourceFormatter.describe(
             actualQuality: actualQuality,
-            requestedLevel: requestedQuality,
+            requestedLevel: requested,
             isFromCache: isCurrentFromCache,
             cacheFormat: meta?.formatName,
             cacheBitrateKbps: meta?.bitrateKbps,
-            isCaching: song.map { AudioCacheManager.shared.cachingSongIDs.contains($0.id) } ?? false
+            isCaching: song.map { audioCache.cachingSongIDs.contains($0.id) } ?? false
         )
     }
 
@@ -214,11 +215,26 @@ public final class PlayerController: ObservableObject {
     private var provider: MusicProvider = NeteaseProvider.shared
 
     private var currentGeneration: UInt = 0
-    private var consecutiveFailures: Int = 0
-    private let maxConsecutiveFailures = 3
-    /// 同一首歌的“重新拉流”次数：首错先刷新播放地址，再次失败才自动下一首
-    private var retrySongID: String = ""
-    private var sameSongRetries = 0
+    private var recovery = PlaybackRecovery()
+    private var recoveryError: MusicError?
+    private var retryTask: Task<Void, Never>?
+    private var stallTask: Task<Void, Never>?
+    private var networkMonitor: PlaybackNetworkMonitor?
+    private var networkOnline: Bool?
+    private let sleep: @Sendable (Duration) async throws -> Void
+    private let inspectAudio: @MainActor @Sendable (AVAsset, AVAssetTrack?) async -> PlaybackAudioFormat.Metadata?
+    private let injectedAudioCache: AudioCacheManager?
+    private var audioCache: AudioCacheManager { injectedAudioCache ?? .shared }
+    private var probeTask: Task<Void, Never>?
+    private(set) var sourceURL: URL?
+    private var cacheCandidate: URL?
+    private var cacheJob: UUID?
+    private var attemptedCacheDownload = false
+    private var bypassAudioCache = false
+    private var lastPlaybackPosition: TimeInterval = 0
+    private var cachePlaybackStart: TimeInterval?
+    private var itemReady = false
+    private var restoringPosition = false
     private var seekTask: Task<Void, Never>?
     /// 单调递增的 seek 令牌。已提交给 AVFoundation 的 seek 无法撤销，
     /// 只能靠它让过期回调自行放弃写回。
@@ -232,12 +248,8 @@ public final class PlayerController: ObservableObject {
         remoteCommandBox.add(command: command, token: token)
     }
     private var isUserSeeking = false
-    private var autoAdvanceTask: Task<Void, Never>?
     private var loadTask: Task<Void, Never>?
-    /// 拉流是否正在进行（URL 请求已发出、结果还没回来）。
-    /// 不能用「播放器上没有 item」来代替：自动失败切换走到队列末尾时会把状态置成
-    /// .idle 且同样没有 item，那时若当成「还在准备」，resume() 就只会翻意图、
-    /// 把状态改成 .loading —— 而没有任何请求在跑，界面会永远转圈。
+    /// 取址在途时播放器可能尚未创建，单独记录以便暂停和恢复共享这一请求。
     private var isLoadInFlight = false
     private var pendingRestoreTime: TimeInterval?
     private var pendingAutoplay = true
@@ -248,7 +260,21 @@ public final class PlayerController: ObservableObject {
     private static let songQualityOverridesKey = "songQualityOverrides"
     private static let maxSongQualityOverrides = 200
 
-    private init() {
+    init(
+        audioCache: AudioCacheManager? = nil,
+        sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
+        inspectAudio: @escaping @MainActor @Sendable (AVAsset, AVAssetTrack?) async -> PlaybackAudioFormat.Metadata? = {
+            await PlaybackAudioFormat.inspect($0, track: $1)
+        },
+        connectToSystem: Bool = true
+    ) {
+        injectedAudioCache = audioCache
+        self.sleep = sleep
+        self.inspectAudio = inspectAudio
+        guard connectToSystem else { return }
+        networkMonitor = PlaybackNetworkMonitor { [weak self] online in
+            self?.networkChanged(online: online)
+        }
         setupRemoteCommands()
         #if os(iOS)
         setupAudioSessionNotifications()
@@ -316,10 +342,7 @@ public final class PlayerController: ObservableObject {
     }
 
     public func play(song: Song) {
-        // 用户显式发起 / 自然播完：重置失败与重试计数
-        consecutiveFailures = 0
-        sameSongRetries = 0
-        retrySongID = song.id
+        resetRecovery()
         recordHistory(song)
         beginPlay(song, restoreTime: nil, autoplay: true)
     }
@@ -334,30 +357,15 @@ public final class PlayerController: ObservableObject {
         Task { await PersistenceStore.PersistenceWriter.shared.schedule(recentSongs: history) }
     }
 
-    /// 启动一次播放。自动失败重试路径直接调用本方法（不重置失败计数）。
-    private func beginPlay(_ song: Song, restoreTime: TimeInterval?, autoplay: Bool) {
+    private func beginPlay(_ song: Song, restoreTime: TimeInterval?, autoplay: Bool, refreshURL: Bool = false) {
         #if os(iOS)
-        // 只有真要出声时才抢占音频会话。
-        // `autoplay == false` 的那一路（重启恢复成暂停、暂停中切音质）只是
-        // 把 item 挂上去等用户点播放 —— 这时 `setActive(true)` 会把别的 App
-        // 的声音掐掉，而我们自己一个音都没出。等到 `resume()` 再激活也不迟。
-        if autoplay {
-            do { try activateAudioSession() } catch {
-                playbackState = .failed(songID: song.id, reason: error.ctUserMessage)
-                return
-            }
-        }
+        interruptionShouldResume = false
         #endif
-        currentGeneration += 1
+        currentGeneration &+= 1
         let generation = currentGeneration
-        cancelAutoAdvance()
+        cancelRecoveryWork()
         loadTask?.cancel()
         loadTask = nil
-        // 同曲重拉（音质切换/失败重试）保留重试计数，换曲则清零
-        if retrySongID != song.id {
-            retrySongID = song.id
-            sameSongRetries = 0
-        }
         seekTask?.cancel()
         seekTask = nil
         isUserSeeking = false
@@ -372,7 +380,7 @@ public final class PlayerController: ObservableObject {
         // 先撤销「正在播放的缓存曲目」保护：`loadAndPlay` 只有命中缓存才会重新登记。
         // 否则从缓存歌切到在线歌后，上一首的缓存文件会被永久保护 —— 既不会过期
         // 也不会被 LRU 淘汰，等于永久占着容量名额。
-        AudioCacheManager.shared.setCurrentCachedSong(nil)
+        audioCache.setCurrentCachedSong(nil)
 
         // 「不自动出声」的一路（重启恢复、暂停中切音质）状态直接给 .paused：
         // 拉流窗口里用户看到的必须是「▶ 播放」而不是「⏸ 暂停」——
@@ -383,6 +391,7 @@ public final class PlayerController: ObservableObject {
         currentSong = song
         duration = song.duration
         currentTime = restoreTime ?? 0
+        lastPlaybackPosition = currentTime
         bufferedTime = 0
         pendingRestoreTime = restoreTime
         pendingAutoplay = autoplay
@@ -393,13 +402,24 @@ public final class PlayerController: ObservableObject {
         updateNowPlayingInfo()
 
         persistState(structureChanged: true)
+        #if os(iOS)
+        if autoplay {
+            do { try activateAudioSession() } catch {
+                isLoadInFlight = false
+                handlePlayError(MusicError.unknown("音频会话暂时无法启动，请恢复播放"), for: song)
+                return
+            }
+        }
+        #endif
         isLoadInFlight = true
-        loadTask = Task { await loadAndPlay(song: song, generation: generation) }
+        loadTask = Task { await loadAndPlay(song: song, generation: generation, refreshURL: refreshURL) }
     }
 
-    private func loadAndPlay(song: Song, generation: UInt) async {
+    private func loadAndPlay(song: Song, generation: UInt, refreshURL: Bool) async {
+        guard !Task.isCancelled, generation == currentGeneration else { return }
         do {
             let playable: PlayableURL
+            var shouldCache = false
             switch song.source {
             case .local:
                 guard let url = song.localFileURL, FileManager.default.fileExists(atPath: url.path) else {
@@ -411,21 +431,23 @@ public final class PlayerController: ObservableObject {
                 // 否则默认吃缓存（128kbps OPUS，秒开）
                 let override = qualityOverride(for: song.id)
                 let level = SongQualityPolicy.effectiveLevel(override: override, global: requestedQuality)
-                if SongQualityPolicy.useLocalCache(hasOverride: override != nil),
-                   let cached = AudioCacheManager.shared.cachedItem(for: song.id) {
+                if !bypassAudioCache, SongQualityPolicy.useLocalCache(hasOverride: override != nil),
+                   let cached = audioCache.cachedItem(for: song.id) {
                     // 登记「正在播放的缓存曲目」：`AudioCacheManager.trimIfNeeded`
                     // 会跳过它，否则可能删掉 AVPlayer 正在读的文件。
                     // 原先 `setCurrentCachedSong` 全工程零调用方，那条保护形同虚设。
-                    AudioCacheManager.shared.setCurrentCachedSong(song.id)
+                    audioCache.setCurrentCachedSong(song.id)
                     playable = PlayableURL(
                         url: cached.url,
-                        // 缓存文件的编码就是缓存管线的输出格式（OPUS CAF）
                         quality: AudioQuality(level: .unknown, bitrate: cached.bitrateKbps,
-                                              isActual: true, codec: cached.formatName),
+                                              isActual: true),
                         isCached: true
                     )
                 } else {
-                    var remote = try await provider.fetchPlayableURL(songID: song.id, quality: level)
+                    guard networkOnline != false else {
+                        throw bypassAudioCache ? MusicError.damagedAudioCache : MusicError.networkUnavailable
+                    }
+                    var remote = try await provider.fetchPlayableURL(songID: song.id, quality: level, forceRefresh: refreshURL)
                     // 无损（FLAC）接口常把 br 报成 0，用 size×8/时长 反算真实平均码率，
                     // 否则播放栏只能显示「无损」而看不出实际拿到了多少
                     if remote.quality.bitrate == nil {
@@ -434,15 +456,12 @@ public final class PlayerController: ObservableObject {
                         )
                     }
                     playable = remote
-                    // 完整歌曲才缓存；被点名要某个音质的歌不写（128k OPUS 对它是降级）
-                    if SongQualityPolicy.shouldWriteCache(hasOverride: override != nil, isPreview: remote.isPreview) {
-                        AudioCacheManager.shared.cacheInBackground(songID: song.id, sourceURL: remote.url)
-                    }
+                    shouldCache = SongQualityPolicy.shouldWriteCache(hasOverride: override != nil, isPreview: remote.isPreview)
                 }
             }
 
             // 已切换歌曲或播放已停止：在途 URL 响应作废，不得再改状态/重建播放器
-            guard generation == currentGeneration, playbackState.songID == song.id else { return }
+            guard !Task.isCancelled, generation == currentGeneration, playbackState.songID == song.id else { return }
 
             // 拉流结束。item 刚接上、还没 readyToPlay，状态仍是 .loading，
             // 那段时间由 `playbackState.isLoading` 继续表示「还在准备」
@@ -450,7 +469,7 @@ public final class PlayerController: ObservableObject {
             actualQuality = playable.quality
             isCurrentFromCache = playable.isCached
             CTLog.playback.info("播放源: \(playable.isCached ? "缓存" : "在线", privacy: .public) id=\(song.id, privacy: .public) 质量=\(playable.quality.level.rawValue, privacy: .public)")
-            try startPlayback(url: playable.url, song: song, generation: generation)
+            startPlayback(playable: playable, shouldCache: shouldCache, song: song, generation: generation)
         } catch {
             // 只有仍属于当前代次的那次拉流才配改动这个标志
             if generation == currentGeneration { isLoadInFlight = false }
@@ -465,9 +484,10 @@ public final class PlayerController: ObservableObject {
         player?.isMuted = output.isMuted
     }
 
-    private func startPlayback(url: URL, song: Song, generation: UInt) throws {
-        // 只解绑当前 item，播放器实例复用（切歌延迟与 CPU 峰值都更低）
-        detachCurrentItem()
+    private func startPlayback(playable: PlayableURL, shouldCache: Bool, song: Song, generation: UInt) {
+        let url = playable.url
+        sourceURL = url
+        cacheCandidate = shouldCache && !url.isFileURL ? url : nil
 
         // 顺序至关重要：**先确保播放器存在，再挂齐所有观察者，最后才把 item 交进去。**
         // 反过来（先 replaceCurrentItem 再挂 KVO）会丢事件：复用一个已热起来的
@@ -514,7 +534,8 @@ public final class PlayerController: ObservableObject {
             forName: .AVPlayerItemDidPlayToEndTime, object: item, queue: .main
         ) { [weak self] _ in
             Task { @MainActor in
-                guard let self = self, generation == self.currentGeneration else { return }
+                guard let self, generation == self.currentGeneration,
+                      self.pendingAutoplay, self.recoveryError == nil else { return }
                 self.playbackState = .ended(songID: song.id)
                 self.handleTrackEnded()
             }
@@ -527,7 +548,8 @@ public final class PlayerController: ObservableObject {
             let nsError = notification.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? NSError
             Task { @MainActor in
                 guard let self = self, generation == self.currentGeneration else { return }
-                self.handlePlayError(nsError ?? MusicError.unknown("播放中断"), for: song)
+                guard let item = self.playerItem else { return }
+                self.handlePlayError(self.classifyItemError((nsError as Error?) ?? item.error, item: item), for: song)
             }
         }
 
@@ -539,9 +561,7 @@ public final class PlayerController: ObservableObject {
         ) { [weak self] _ in
             Task { @MainActor in
                 guard let self = self, generation == self.currentGeneration else { return }
-                // 只在「用户意图是播放」时提示，暂停状态下卡顿无需打扰
-                guard self.pendingAutoplay, let songID = self.playbackState.songID else { return }
-                self.playbackState = .buffering(songID: songID)
+                self.playbackBeganWaiting()
             }
         }
         timeControlObserver = player?.observe(\.timeControlStatus, options: [.new]) { [weak self] player, _ in
@@ -549,11 +569,11 @@ public final class PlayerController: ObservableObject {
                 guard let self = self, generation == self.currentGeneration else { return }
                 switch player.timeControlStatus {
                 case .waitingToPlayAtSpecifiedRate:
-                    guard self.pendingAutoplay, let songID = self.playbackState.songID else { return }
-                    self.playbackState = .buffering(songID: songID)
+                    self.playbackBeganWaiting()
                 case .playing:
                     // 缓冲结束：恢复为 playing（endOfMedia 由 endedObserver 负责）
-                    if self.playbackState.isBuffering, let songID = self.playbackState.songID {
+                    if self.pendingAutoplay, self.recoveryError == nil,
+                       self.playbackState.isBuffering, let songID = self.playbackState.songID {
                         self.playbackState = .playing(songID: songID)
                         self.updateNowPlayingPlaybackState()
                     }
@@ -569,14 +589,22 @@ public final class PlayerController: ObservableObject {
             Task { @MainActor in
                 // 校验代次：旧歌曲的时钟不得写入新歌曲或已停止的播放器
                 guard let self = self, generation == self.currentGeneration,
-                      !self.isUserSeeking, self.currentSong != nil else { return }
+                      !self.restoringPosition, self.pendingAutoplay, self.recoveryError == nil,
+                      self.itemReady else { return }
                 let seconds = time.seconds
                 // 时长异常的流会给 NaN/Inf。NaN 灌进 currentTime 之后，
                 // 每一份持久化快照都会编码失败（整份被 try? 吞掉），
                 // 表现是「设置和队列从此再也存不上」。
-                guard seconds.isFinite else { return }
+                guard seconds.isFinite, seconds >= 0 else { return }
+                let advanced = seconds > self.lastPlaybackPosition + 0.01
+                if advanced, self.player?.timeControlStatus == .playing { self.cancelStallWatch() }
+                guard !self.isUserSeeking else { return }
+                self.lastPlaybackPosition = seconds
                 self.currentTime = seconds
                 self.timePublisher.send(seconds)
+                if advanced, self.player?.timeControlStatus == .playing {
+                    self.enqueueCacheIfReady(at: seconds, generation: generation)
+                }
                 // 不在这里调 updateNowPlayingElapsedTime()：写 nowPlayingInfo 字典会触发
                 // COW + 序列化 + 到 mediaremote 的 XPC，2Hz 持续唤醒。系统会根据
                 // PlaybackRate 自行外推，只在 seek 完成后同步一次即可。
@@ -589,38 +617,49 @@ public final class PlayerController: ObservableObject {
 
         // 兜底：挂观察者的瞬间 item 可能已经是 ready（极快的本地文件 / 热连接）。
         // KVO 不会补发历史值，所以这里同步检查一次，避免漏掉 readyToPlay。
-        if item.status == .readyToPlay {
-            handleItemStatus(item, song: song, generation: generation)
+        handleItemStatus(item, song: song, generation: generation)
+        if !itemReady, !url.isFileURL { startStallWatch() }
+    }
+
+    private func handleItemStatus(_ item: AVPlayerItem, song: Song, generation: UInt) {
+        guard generation == currentGeneration, playerItem === item, recoveryError == nil else { return }
+        switch item.status {
+        case .readyToPlay:
+            guard !itemReady else { return }
+            itemReady = true
+            probeAudioFormat(for: item, generation: generation)
+            startAudio(generation: generation, songID: song.id)
+        case .failed:
+            handlePlayError(classifyItemError(item.error, item: item), for: song)
+        default:
+            break
         }
     }
 
-    /// 处理播放项状态变化。抽成方法以便 KVO 回调与同步兜底检查共用同一条路径。
-    private func handleItemStatus(_ item: AVPlayerItem, song: Song, generation: UInt) {
-        switch item.status {
-        case .readyToPlay:
-            // 只校验 item 身份与歌单身份，**不校验状态枚举**。原先要求状态为 .loading，
-            // 而用户在加载窗口内点暂停时 pause() 已把状态改成 .paused，
-            // 于是这个分支不进入：恢复进度的 seek 被静默丢弃（之后从头开始播），
-            // 且 updateNowPlayingInfo 不会被调用，系统媒体控制（锁屏/控制中心/耳机）
-            // 继续显示上一首的标题与封面。
-            guard playerItem === item, playbackState.songID == song.id else { return }
-            // 真正进入播放，连续失败计数清零
-            consecutiveFailures = 0
-            // 注意：这里**不要**再挂 MTAudioProcessingTap。
-            // 曾在 readyToPlay 里给本地文件挂频谱 tap，导致播放卡在
-            // waitingToPlayAtSpecifiedRate（界面显示「缓冲中」）。原因有二：
-            // 1) 纯 Swift 无法安全实现该 tap —— MTAudioProcessingTapStorage 这个 C 结构体
-            //    在 SDK 头文件里不存在，GetStorage 返回的是 void** 而非 handler 指针，
-            //    之前那版把它当 handler 指针解引用，在音频实时线程上读野指针；
-            // 2) 即便类型正确，在 KVO 回调里创建 tap 会触发音频管线重新协商格式，
-            //    对 48kHz OPUS/CAF 这类缓存文件尤其不稳。
-            // 频谱的 FFT 数学部分（SpectrumProcessor）已修好并有测试，
-            // 但在拿到可靠的挂载方式之前，宁可不做也不能牺牲播放。
-            startAudio(generation: generation, songID: song.id)
-        case .failed:
-            handlePlayError(item.error ?? MusicError.unknown("播放失败"), for: song)
-        default:
-            break
+    private func classifyItemError(_ error: Error?, item: AVPlayerItem) -> MusicError {
+        let isRemote = sourceURL?.isFileURL == false
+        #if os(iOS)
+        let canDiagnoseCache = isCurrentFromCache && !audioSessionInterrupted
+        #else
+        let canDiagnoseCache = isCurrentFromCache
+        #endif
+        let status = isRemote ? item.errorLog()?.events.last?.errorStatusCode : nil
+        return PlaybackItemError.classify(
+            error, isCache: canDiagnoseCache,
+            isRemote: isRemote, httpStatus: status
+        )
+    }
+
+    private func probeAudioFormat(for item: AVPlayerItem, generation: UInt) {
+        let asset = item.asset
+        let track = item.tracks.first { $0.isEnabled && $0.assetTrack?.mediaType == .audio }?.assetTrack
+        probeTask = Task { [weak self, weak item, inspectAudio] in
+            let metadata = await inspectAudio(asset, track)
+            guard let self, !Task.isCancelled, generation == currentGeneration, let item, playerItem === item,
+                  var quality = actualQuality else { return }
+            quality.codec = metadata?.codec
+            quality.bitrate = metadata?.bitrateKbps ?? quality.bitrate
+            actualQuality = quality
         }
     }
 
@@ -638,33 +677,34 @@ public final class PlayerController: ObservableObject {
             }
         }
 
-        if let restoreTime = pendingRestoreTime, restoreTime > 1, duration > 0, restoreTime < duration {
-            let target = min(restoreTime, max(duration - 0.5, 0))
-            isUserSeeking = true
+        let restoreTime = pendingRestoreTime
+        pendingRestoreTime = nil
+        if let restoreTime, restoreTime > 0 {
+            let target = duration > 0 ? min(restoreTime, max(0, duration - 0.1)) : restoreTime
+            restoringPosition = true
+            let token = seekToken
             let cmTime = CMTime(seconds: target, preferredTimescale: 600)
             player.seek(to: cmTime, toleranceBefore: .zero, toleranceAfter: .zero) { finished in
                 Task { @MainActor in
-                    // 迟到的旧代次回调不得碰新代次的标志位与状态
-                    // （切歌/停止时 beginPlay/stopPlayback 自己已复位 isUserSeeking）。
-                    guard generation == self.currentGeneration else { return }
-                    self.isUserSeeking = false
-                    // `finished == false` 不一定是「item 坏了」：用户的 seek 会顶掉这次
-                    // 恢复 seek（`commitSeek` 不改 playbackState）。若在这里直接 return，
-                    // 状态会永久停在 `.loading`、一声不响，用户只能再点一次播放才脱困。
-                    // 所以只要还在「准备中」就把播放意图落定。
-                    if self.playbackState.isLoading {
-                        // 采用 seek 期间用户最新的播放意图（pause/resume 会同步 pendingAutoplay）
-                        if self.pendingAutoplay {
-                            self.player?.defaultRate = self.playbackRate
-                            self.player?.play()
-                            self.playbackState = .playing(songID: songID)
-                        } else {
-                            self.playbackState = .paused(songID: songID)
+                    guard generation == self.currentGeneration, self.recoveryError == nil else { return }
+                    self.restoringPosition = false
+                    if token == self.seekToken {
+                        guard finished else {
+                            if let song = self.currentSong, let item = self.playerItem {
+                                let failure = item.error.map { self.classifyItemError($0, item: item) }
+                                    ?? (self.sourceURL?.isFileURL == false ? .playbackStalled : .unknown("无法恢复原播放进度"))
+                                self.handlePlayError(failure, for: song)
+                            }
+                            return
                         }
+                        self.lastPlaybackPosition = target
+                        self.currentTime = target
+                        self.timePublisher.send(target)
                     }
-                    // 只有确实 seek 到位才写回恢复进度；被打断时保留用户拖到的新位置
-                    if finished {
-                        self.currentTime = restoreTime
+                    if self.pendingAutoplay {
+                        self.player?.defaultRate = self.playbackRate
+                        self.player?.play()
+                        self.playbackState = .playing(songID: songID)
                     }
                     self.updateNowPlayingInfo()
                 }
@@ -682,17 +722,13 @@ public final class PlayerController: ObservableObject {
     }
 
     public func pause() {
-        // 同步恢复期间的播放意图：若 seek 尚未完成，完成回调不得再自动出声
+        #if os(iOS)
+        interruptionShouldResume = false
+        #endif
         pendingAutoplay = false
-        // 失败后排队等待自动切歌的任务必须一并取消：用户按下暂停就是对
-        // 「换一首继续放」说了不，否则 1.5 秒后它会照样 beginPlay(autoplay: true)。
-        cancelAutoAdvance()
+        cancelRecoveryWork()
         player?.pause()
-        // 失败态的 songID 也非 nil：不能把「播放源坏了、需要重建」的锁存态
-        // 抹成 .paused。系统媒体中心的 pauseCommand、耳机线控、iOS 中断与
-        // 拔耳机（routeChange）都会直连 pause()，一旦降级成 .paused，
-        // 之后的 resume() 就跳过了重建分支，在同一个坏 item 上 play() ——
-        // 界面显示「播放中」却永远静音。
+        // 保留失败原因与重建标记，下一次恢复从同曲重新取源。
         if case .failed = playbackState {
             updateNowPlayingPlaybackState()
             return
@@ -720,16 +756,9 @@ public final class PlayerController: ObservableObject {
             return
         }
         #endif
-        // 失败态被**直连**调用时必须重建播放源。
-        //
-        // `togglePlayPause` 有自己的 .failed 分支，但系统媒体中心的
-        // `playCommand`（耳机线控 / 锁屏 / 控制中心）与 iOS 中断结束后的
-        // 恢复都直接调 `resume()`，绕过了那个 switch。此时 player 上挂的还是
-        // status == .failed 的 item —— play() 永远是 0 速率、一声不响，
-        // 而函数末尾会无条件把状态改写成 .playing，于是界面显示「播放中」、
-        // 实际静音，用户按几次都没反应，只能重新点歌行才脱困。
-        if case .failed = playbackState {
-            retryAfterFailure()
+        if recoveryError != nil {
+            recovery = PlaybackRecovery()
+            retryCurrentSource()
             return
         }
         // 播放源还在准备中（URL 在途，或 item 已挂上但还没 readyToPlay）：
@@ -743,6 +772,7 @@ public final class PlayerController: ObservableObject {
                 // 等 startAudio 落到 .playing；按钮语义与图标这才一致
                 playbackState = .loading(songID: songID)
             }
+            if sourceURL?.isFileURL == false { startStallWatch() }
             updateNowPlayingPlaybackState()
             return
         }
@@ -753,18 +783,19 @@ public final class PlayerController: ObservableObject {
             if queue.currentItem != nil {
                 playCurrent()
             } else if let first = queue.items.first {
-                queue.jumpTo(itemID: first.id)
+                _ = queue.jumpTo(itemID: first.id)
                 playCurrent()
             }
             return
         }
-        if player == nil {
+        if playerItem == nil {
             // 播放器尚未建立（如重启后从持久化恢复）：重建播放并按用户意图恢复进度
             beginRestoredPlayback(autoplay: true)
             return
         }
         // 播完的曲目（顺序播放最后一首结束 / 手动 stop 后仍在队列）：从头重放
         if let song = currentSong, duration > 0, currentTime >= max(duration - 0.5, 0) {
+            resetRecovery()
             beginPlay(song, restoreTime: nil, autoplay: true)
             return
         }
@@ -772,26 +803,22 @@ public final class PlayerController: ObservableObject {
         // defaultRate 必须在 play() 之前设好：play() 会把它当作起始速率
         player?.defaultRate = playbackRate
         player?.play()
+        if sourceURL?.isFileURL == false { startStallWatch() }
         if let songID = playbackState.songID {
             playbackState = .playing(songID: songID)
         }
         updateNowPlayingPlaybackState()
     }
 
-    /// 当前是否处于「有歌要播、但播放源还没准备好」的窗口。
-    ///
-    /// 两种来源：URL 还在途（`isLoadInFlight`），或 item 已挂上但还没 readyToPlay
-    /// （状态仍是 .loading）。**刻意不看「播放器上有没有 item」** ——
-    /// 播放失败且队列已空时状态是 .idle、item 也空，但那时并没有请求在跑，
-    /// 当成「还在准备」会让 resume() 翻完意图就返回，界面永远转圈。
+    /// 取址、准备音轨和恢复位置期间，由各自的完成回调读取最新播放意图。
     private var isPreparingPlayback: Bool {
         guard currentSong != nil else { return false }
-        return isLoadInFlight || playbackState.isLoading
+        return isLoadInFlight || (playerItem != nil && !itemReady) || restoringPosition
     }
 
     /// 从持久化状态重建播放（重启后首次点播放时调用），恢复保存的进度
     private func beginRestoredPlayback(autoplay: Bool) {
-        guard let song = currentSong, player == nil else { return }
+        guard let song = currentSong, playerItem == nil else { return }
         beginPlay(song, restoreTime: currentTime > 0 ? currentTime : nil, autoplay: autoplay)
     }
 
@@ -803,23 +830,7 @@ public final class PlayerController: ObservableObject {
             // 原先这里是 `break`：图标摆着暂停、点下去毫无动静。
             // 按当前意图决定往哪边翻，ready 之后由 startAudio 采纳最新意图。
             if pendingAutoplay { pause() } else { resume() }
-        case .paused, .idle, .ended: resume()
-        case .failed: retryAfterFailure()
-        }
-    }
-
-    /// 失败态下重新尝试当前歌曲：清掉失败计数并重建播放源。
-    ///
-    /// `togglePlayPause` 与 `resume()` 共用这一段 —— 后者被系统媒体中心的
-    /// `playCommand`、耳机线控与 iOS 中断恢复直接调用，不经过上面的 switch。
-    /// 两处各写一份的话，下一次改重试策略就会漏掉其中一条路径。
-    private func retryAfterFailure() {
-        consecutiveFailures = 0
-        sameSongRetries = 0
-        if let song = currentSong {
-            beginPlay(song, restoreTime: nil, autoplay: true)
-        } else {
-            playCurrent()
+        case .paused, .idle, .ended, .failed: resume()
         }
     }
 
@@ -834,10 +845,7 @@ public final class PlayerController: ObservableObject {
         // 换歌加载窗口内（实例复用、item 已摘除）currentTime 还是上一首的，
         // 此时必须按上一首处理，不能被 seek(0) 吃掉。
         //
-        // `.idle`（顺序播放最后一首自然结束）与 `.failed` 必须排除在外：
-        // 这两种状态下 item 与大于 3 秒的 currentTime 都还在，但播放已经停了 ——
-        // seek(0) 提交给 AVPlayer 后一声不响，用户按「上一首」等于白按一次
-        // （`.failed` 还会让排队中的自动续播去放**下一首**，与用户意图相反）。
+        // 已结束或失败时，上一首直接移动队列。
         switch playbackState {
         case .idle, .failed:
             break
@@ -880,6 +888,8 @@ public final class PlayerController: ObservableObject {
         let token = seekToken
         let generation = currentGeneration
         seekTask?.cancel()
+        cancelStallWatch()
+        cancelCacheDownload()
         seekTask = Task { [weak self] in
             guard let self else { return }
             // 必须在**提交 seek 之前**就放弃：`Task.cancel()` 撤不回已交给
@@ -888,10 +898,11 @@ public final class PlayerController: ObservableObject {
             guard !Task.isCancelled, token == self.seekToken,
                   generation == self.currentGeneration else { return }
             let cmTime = CMTime(seconds: time, preferredTimescale: 600)
-            await self.player?.seek(to: cmTime, toleranceBefore: .zero, toleranceAfter: .zero)
-            // 只有最新一次 seek 才允许改状态
-            guard token == self.seekToken, !Task.isCancelled else { return }
+            let finished = await self.player?.seek(to: cmTime, toleranceBefore: .zero, toleranceAfter: .zero)
+            guard token == self.seekToken, generation == self.currentGeneration, !Task.isCancelled else { return }
             self.isUserSeeking = false
+            if finished == true { self.lastPlaybackPosition = time }
+            if self.sourceURL?.isFileURL == false { self.startStallWatch() }
             self.updateNowPlayingElapsedTime()
             if self.currentSong != nil {
                 self.persistState(structureChanged: false)
@@ -1099,9 +1110,10 @@ public final class PlayerController: ObservableObject {
         // `setAccountIsVIP` → 档位从极高解析成无损，恰好每此都踩中。
         // 新音质不会丢：用户点播放时 `resume()` → `beginRestoredPlayback`
         // 会按当前的 `requestedQuality` 重建播放源。
-        guard player != nil else { return }
-        let time = currentTime
-        let autoplay = playbackState.isPlaying || playbackState.isBuffering || pendingAutoplay
+        guard isLoadInFlight || playerItem != nil || recoveryError != nil else { return }
+        let time = lastPlaybackPosition
+        let autoplay = pendingAutoplay
+        resetRecovery()
         beginPlay(song, restoreTime: time > 0 ? time : nil, autoplay: autoplay)
     }
 
@@ -1117,7 +1129,8 @@ public final class PlayerController: ObservableObject {
     // MARK: - 结束处理
 
     private func handleTrackEnded() {
-        consecutiveFailures = 0
+        pendingAutoplay = false
+        cancelRecoveryWork()
         if let nextItem = queue.handleEnded() {
             play(song: nextItem.song)
         } else {
@@ -1126,56 +1139,139 @@ public final class PlayerController: ObservableObject {
         }
     }
 
-    private func handlePlayError(_ error: Error, for song: Song) {
-        // 同一次失败可能同时触发 KVO .failed 与 FailedToPlayToEndTime，忽略重复回调
-        if case .failed(let failedID, _) = playbackState, failedID == song.id { return }
+    // MARK: - 播放恢复
 
-        // 失败原因会显示在播放栏上，必须走脱敏出口
-        let message = error.ctUserMessage
-        playbackState = .failed(songID: song.id, reason: message)
-        CTLog.playback.error("播放失败 [\(song.title)]: \(message)")
-
-        consecutiveFailures += 1
-        if consecutiveFailures >= maxConsecutiveFailures {
-            CTLog.playback.warning("连续失败 \(self.consecutiveFailures) 次，停止自动切换")
-            return
+    func handlePlayError(_ error: Error, for song: Song) {
+        guard currentSong?.id == song.id, recoveryError == nil else { return }
+        let failure = MusicError.from(error)
+        cancelRecoveryWork()
+        let badCacheURL = isCurrentFromCache && failure == .damagedAudioCache ? sourceURL : nil
+        detachCurrentItem()
+        audioCache.setCurrentCachedSong(nil)
+        if let badCacheURL {
+            audioCache.invalidateDamagedItem(for: song.id, url: badCacheURL)
+            bypassAudioCache = true
         }
+        isCurrentFromCache = false
+        actualQuality = nil
+        currentTime = lastPlaybackPosition
+        timePublisher.send(currentTime)
+        if failure == .cancelled {
+            pendingAutoplay = false
+            playbackState = .paused(songID: song.id)
+        } else {
+            recoveryError = failure
+            let message = failure.userFacingMessage
+            playbackState = .failed(songID: song.id, reason: message)
+            CTLog.playback.error("播放失败 [\(song.title)]: \(message)")
+            scheduleRecovery()
+        }
+        updateNowPlayingPlaybackState()
+        persistState()
+    }
 
-        // 延迟处理；带 generation 校验，用户在此期间切歌则本任务作废
-        let generation = currentGeneration
-        autoAdvanceTask?.cancel()
-        autoAdvanceTask = Task {
-            // 同一首歌先重新拉一次流（播放地址可能已过期或 CDN 瞬断），保留进度
-            let refreshURL = song.id == self.currentSong?.id && self.sameSongRetries < 1
-            if refreshURL {
-                self.sameSongRetries += 1
-                try? await Task.sleep(for: .seconds(0.8))
-                // `try?` 会吞掉 CancellationError，必须显式检查取消标志：
-                // `pause()`（线控 / 中断 / 拔耳机 / 睡眠定时都会走它）通过
-                // `cancelAutoAdvance()` 取消本任务，若这里不认取消，
-                // 暂停 0.8 秒后它照旧 beginPlay(autoplay: true) —— 音乐自己响起来。
-                guard !Task.isCancelled, generation == self.currentGeneration else { return }
-                let resumeTime = self.currentTime > 3 ? self.currentTime : nil
-                self.beginPlay(song, restoreTime: resumeTime, autoplay: true)
-                return
-            }
-
-            try? await Task.sleep(for: .seconds(1.5))
-            guard !Task.isCancelled, generation == self.currentGeneration else { return }
-            guard self.consecutiveFailures < self.maxConsecutiveFailures else { return }
-            guard let item = self.queue.next() else {
-                self.playbackState = .idle
-                self.updateNowPlayingPlaybackState()
-                return
-            }
-            // 自动重试路径不重置连续失败计数
-            self.beginPlay(item.song, restoreTime: nil, autoplay: true)
+    func networkChanged(online: Bool) {
+        networkOnline = online
+        if online {
+            scheduleRecovery()
+        } else {
+            retryTask?.cancel()
+            retryTask = nil
+            cancelCacheDownload()
         }
     }
 
-    private func cancelAutoAdvance() {
-        autoAdvanceTask?.cancel()
-        autoAdvanceTask = nil
+    private func scheduleRecovery() {
+        guard pendingAutoplay, networkOnline != false, retryTask == nil, let failure = recoveryError,
+              let delay = recovery.delay(for: failure) else { return }
+        let generation = currentGeneration
+        retryTask = Task { [weak self, sleep] in
+            do { try await sleep(delay) } catch { return }
+            guard let self, !Task.isCancelled, generation == currentGeneration, pendingAutoplay,
+                  networkOnline != false else { return }
+            recovery.consumeAttempt()
+            retryCurrentSource()
+        }
+    }
+
+    private func retryCurrentSource() {
+        guard let song = currentSong, let failure = recoveryError else { return }
+        pendingAutoplay = true
+        if song.source == .netease, networkOnline == false, failure.isRetryable { return }
+        let position = lastPlaybackPosition
+        recoveryError = nil
+        beginPlay(song, restoreTime: position > 0 ? position : nil, autoplay: true,
+                  refreshURL: failure.isRetryable || failure == .noPlayableURL)
+    }
+
+    func playbackBeganWaiting() {
+        guard pendingAutoplay, recoveryError == nil, !restoringPosition,
+              let songID = playbackState.songID else { return }
+        playbackState = .buffering(songID: songID)
+        cancelCacheDownload()
+        if sourceURL?.isFileURL == false { startStallWatch() }
+    }
+
+    func startStallWatch() {
+        guard pendingAutoplay, recoveryError == nil, stallTask == nil,
+              let item = playerItem, let song = currentSong else { return }
+        let generation = currentGeneration
+        let initialPosition = lastPlaybackPosition
+        stallTask = Task { [weak self, weak item, sleep] in
+            do { try await sleep(PlaybackRecovery.stallTimeout) } catch { return }
+            guard let self, !Task.isCancelled, generation == currentGeneration,
+                  let item, playerItem === item else { return }
+            stallTask = nil
+            guard pendingAutoplay, recoveryError == nil else { return }
+            if !isUserSeeking, !restoringPosition, lastPlaybackPosition > initialPosition + 0.05 {
+                if player?.timeControlStatus != .playing { startStallWatch() }
+                return
+            }
+            handlePlayError(networkOnline == false ? MusicError.networkUnavailable : .playbackStalled, for: song)
+        }
+    }
+
+    private func cancelStallWatch() {
+        stallTask?.cancel()
+        stallTask = nil
+    }
+
+    private func cancelRecoveryWork() {
+        retryTask?.cancel()
+        retryTask = nil
+        cancelStallWatch()
+        cancelCacheDownload()
+    }
+
+    private func resetRecovery() {
+        recovery = PlaybackRecovery()
+        recoveryError = nil
+        bypassAudioCache = false
+        attemptedCacheDownload = false
+    }
+
+    private func enqueueCacheIfReady(at time: TimeInterval, generation: UInt) {
+        guard generation == currentGeneration, pendingAutoplay, !attemptedCacheDownload,
+              networkOnline != false, let url = cacheCandidate, let song = currentSong,
+              let item = playerItem else { return }
+        let start = cachePlaybackStart ?? time
+        cachePlaybackStart = start
+        guard time - start >= 6 else { return }
+        let bufferedAhead = item.loadedTimeRanges.contains {
+            let range = $0.timeRangeValue
+            let remaining = min(12, max(duration - time - 0.5, 0))
+            return range.start.seconds <= time && range.end.seconds >= time + remaining
+        }
+        guard bufferedAhead else { return }
+        cacheCandidate = nil
+        cacheJob = audioCache.cacheInBackground(songID: song.id, sourceURL: url)
+        attemptedCacheDownload = cacheJob != nil
+    }
+
+    private func cancelCacheDownload() {
+        if let cacheJob { audioCache.cancelCacheJob(cacheJob) }
+        cacheJob = nil
+        cachePlaybackStart = nil
     }
 
     // MARK: - 持久化
@@ -1262,6 +1358,12 @@ public final class PlayerController: ObservableObject {
     /// 产生额外中断与延迟尖峰、CPU 峰值更高（每次重新协商解码器），
     /// 也让「无缝切歌」无法实现。
     private func detachCurrentItem() {
+        probeTask?.cancel()
+        probeTask = nil
+        sourceURL = nil
+        cacheCandidate = nil
+        itemReady = false
+        restoringPosition = false
         if let observer = timeObserver, let player {
             player.removeTimeObserver(observer)
         }
@@ -1299,7 +1401,12 @@ public final class PlayerController: ObservableObject {
     private func stopPlayback() {
         // 递增代次使所有在途请求/回调作废（generation 校验失败，不再写状态、不再重建播放器）
         currentGeneration += 1
-        cancelAutoAdvance()
+        pendingAutoplay = false
+        cancelRecoveryWork()
+        resetRecovery()
+        #if os(iOS)
+        interruptionShouldResume = false
+        #endif
         loadTask?.cancel()
         loadTask = nil
         isLoadInFlight = false
@@ -1319,9 +1426,8 @@ public final class PlayerController: ObservableObject {
         actualQuality = nil
         isCurrentFromCache = false
         // 复位缓存保护：换歌/停止后上一首的缓存文件不再被占用
-        AudioCacheManager.shared.setCurrentCachedSong(nil)
-        retrySongID = ""
-        sameSongRetries = 0
+        audioCache.setCurrentCachedSong(nil)
+        lastPlaybackPosition = 0
         playbackState = .idle
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
         updateNowPlayingPlaybackState()
@@ -1330,10 +1436,12 @@ public final class PlayerController: ObservableObject {
 
     #if os(iOS)
     private var interruptionShouldResume = false
+    private var audioSessionInterrupted = false
     private func activateAudioSession() throws {
         let session = AVAudioSession.sharedInstance()
         try session.setCategory(.playback, mode: .default)
         try session.setActive(true)
+        audioSessionInterrupted = false
     }
 
     private func setupAudioSessionNotifications() {
@@ -1343,9 +1451,12 @@ public final class PlayerController: ObservableObject {
             Task { @MainActor in
                 guard let self else { return }
                 if type == AVAudioSession.InterruptionType.began.rawValue {
-                    self.interruptionShouldResume = self.playbackState.isPlayIntentActive
+                    self.audioSessionInterrupted = true
+                    let shouldResume = self.pendingAutoplay
                     self.pause()
+                    self.interruptionShouldResume = shouldResume
                 } else if type == AVAudioSession.InterruptionType.ended.rawValue {
+                    self.audioSessionInterrupted = false
                     if self.interruptionShouldResume && AVAudioSession.InterruptionOptions(rawValue: options).contains(.shouldResume) { self.resume() }
                     self.interruptionShouldResume = false
                 }

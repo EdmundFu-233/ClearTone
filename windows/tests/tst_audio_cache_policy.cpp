@@ -112,6 +112,8 @@ private slots:
     void testTrimNeverDeletesCurrentlyPlayingCache();
     void testClearGenerationInvalidatesInFlightResults();
     void testInFlightResultCommitsWhenNoClearHappened();
+    void testRuntimeExpiryRebuildsAndIndexReadsAfterRestart();
+    void testTargetedInvalidationRetainsOtherEntries();
     void testTempFilesAreNotIndexedOrCounted();
     void testCacheFileFilterFollowsPlatformExtension();
     void testIndexRecoversEntriesForOrphanFiles();
@@ -255,10 +257,48 @@ void AudioCachePolicyTests::testInFlightResultCommitsWhenNoClearHappened()
 
     const auto meta = manager.meta(QStringLiteral("ok-song"));
     QVERIFY(meta.has_value());
-    QCOMPARE(meta->formatName, QStringLiteral("MP3"));
+    QVERIFY(meta->formatName.isEmpty());
     QCOMPARE(meta->fileExtension, QStringLiteral("mp3"));
-    QCOMPARE(meta->bitrateKbps, 128);
+    QCOMPARE(meta->bitrateKbps, 0);
     QVERIFY(QFile::exists(QDir(directory.path()).filePath(QStringLiteral("ok-song.mp3"))));
+}
+
+void AudioCachePolicyTests::testRuntimeExpiryRebuildsAndIndexReadsAfterRestart()
+{
+    QTemporaryDir directory;
+    const QDateTime start = QDateTime::currentDateTimeUtc();
+    QDateTime now = start;
+    const QString id = QStringLiteral("renew");
+    {
+        AudioCacheManager manager(directory.path(), [&] { return now; });
+        QVERIFY(triggerCacheCommit(manager, id));
+        QVERIFY(manager.cachedItem(id));
+        now = now.addSecs(audioCacheRetentionPolicy::maxAgeSeconds);
+        QVERIFY(!manager.cachedItem(id));
+        QVERIFY(triggerCacheCommit(manager, id));
+        QCOMPARE(manager.meta(id)->cachedAt, now);
+    }
+    AudioCacheManager restarted(directory.path(), [&] { return now; });
+    QVERIFY(restarted.cachedItem(id));
+    QCOMPARE(restarted.meta(id)->bitrateKbps, 0);
+}
+
+void AudioCachePolicyTests::testTargetedInvalidationRetainsOtherEntries()
+{
+    QTemporaryDir directory;
+    AudioCacheManager manager(directory.path());
+    const QString damaged = QStringLiteral("damaged");
+    const QString intact = QStringLiteral("intact");
+    QVERIFY(triggerCacheCommit(manager, damaged));
+    QVERIFY(triggerCacheCommit(manager, intact));
+    const QUrl expected = manager.cachedItem(damaged)->url;
+    manager.setCurrentCachedSong(damaged);
+    manager.invalidateDamagedItem(damaged, expected);
+    QVERIFY(manager.cachedItem(damaged));
+    manager.setCurrentCachedSong(std::nullopt);
+    manager.invalidateDamagedItem(damaged, expected);
+    QVERIFY(!manager.cachedItem(damaged));
+    QVERIFY(manager.cachedItem(intact));
 }
 
 void AudioCachePolicyTests::testTempFilesAreNotIndexedOrCounted()
@@ -303,9 +343,9 @@ void AudioCachePolicyTests::testIndexRecoversEntriesForOrphanFiles()
     QVERIFY(manager.cachedSongIDs().contains(QStringLiteral("12345")));
     const auto meta = manager.meta(QStringLiteral("12345"));
     QVERIFY(meta.has_value());
-    QCOMPARE(meta->formatName, QStringLiteral("MP3"));
+    QVERIFY(meta->formatName.isEmpty());
     QCOMPARE(meta->fileExtension, QStringLiteral("mp3"));
-    QCOMPARE(meta->bitrateKbps, 128);
+    QCOMPARE(meta->bitrateKbps, 0);
     QCOMPARE(meta->sizeBytes, static_cast<qint64>(payload.size()));
 }
 

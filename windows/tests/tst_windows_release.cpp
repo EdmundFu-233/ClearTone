@@ -26,12 +26,14 @@ void WindowsReleaseTests::acceptsOnlyWindowsAssetFromGithub()
 {
     auto release = updates::parseLatestRelease(R"({"tag_name":"v1.0.4","assets":[
         {"name":"ClearTone-win-x86.zip","browser_download_url":"https://github.com/EdmundFu-233/ClearTone/releases/download/v1.0.4/ClearTone-win-x86.zip"},
+        {"name":"ClearTone-win-arm64.zip","browser_download_url":"https://github.com/EdmundFu-233/ClearTone/releases/download/v1.0.4/ClearTone-win-arm64.zip"},
         {"name":"ClearTone-win-x64.zip","browser_download_url":"https://github.com/EdmundFu-233/ClearTone/releases/download/v1.0.4/ClearTone-win-x64.zip"}]})");
     QVERIFY(release);
     QCOMPARE(release->version, QStringLiteral("v1.0.4"));
     QVERIFY(release->downloadUrl.isValid());
 
     release = updates::parseLatestRelease(R"({"tag_name":"v1.0.4","assets":[
+        {"name":"ClearTone-win-arm64.zip","browser_download_url":"https://evil.example/download.zip"},
         {"name":"ClearTone-win-x64.zip","browser_download_url":"https://evil.example/download.zip"}]})");
     QVERIFY(release);
     QVERIFY(release->downloadUrl.isEmpty());

@@ -105,12 +105,13 @@ final class AudioCacheManagerFileTests: XCTestCase {
     /// 「缓存中」标记 —— 抹掉后同曲再入队能通过去重守卫，会被重复下载两遍。
     func testReplayAfterClearAllDoesNotDuplicateDownload() async throws {
         let counter = JobCounter()
-        let manager = AudioCacheManager(cacheDirectory: directory) { _, destination, _ in
+        let builder: AudioCacheManager.CacheBuilder = { _, destination, _ in
             await counter.increment()
             try await Task.sleep(for: .milliseconds(250))
             try Data(repeating: 0, count: 512).write(to: destination)
-            return (128, 512)
+            return (bitrateKbps: 128, sizeBytes: 512)
         }
+        let manager = AudioCacheManager(cacheDirectory: directory, buildCache: builder)
         let source = URL(string: "https://example.invalid/cleartone-dup.mp3")!
 
         manager.cacheInBackground(songID: "dup", sourceURL: source)
@@ -139,4 +140,27 @@ final class AudioCacheManagerFileTests: XCTestCase {
 
         manager.clearAll()
     }
+    func testRuntimeExpiryRebuildsAndNewManagerReadsPersistedReplacement() async throws {
+        let clock = Date()
+        var now = clock
+        try writeCacheFile("renew", bytes: 512)
+        try writeIndex(["renew": meta(size: 512, cachedAt: now)])
+        let builder: AudioCacheManager.CacheBuilder = { _, destination, _ in
+            try Data(repeating: 42, count: 1024).write(to: destination)
+            return (bitrateKbps: nil, sizeBytes: 1024)
+        }
+        let manager = AudioCacheManager(cacheDirectory: directory, now: { now }, buildCache: builder)
+        XCTAssertNotNil(manager.cachedItem(for: "renew"))
+        now = clock.addingTimeInterval(AudioCacheRetentionPolicy.maxAge)
+        XCTAssertNil(manager.cachedItem(for: "renew"))
+        XCTAssertNotNil(manager.cacheInBackground(songID: "renew", sourceURL: URL(string: "https://example.invalid/source")!))
+        let rebuilt = await waitUntil { manager.meta(for: "renew")?.cachedAt == now }
+        XCTAssertTrue(rebuilt)
+        let restarted = AudioCacheManager(cacheDirectory: directory, now: { now })
+        let cached = try XCTUnwrap(restarted.cachedItem(for: "renew"))
+        XCTAssertNil(cached.bitrateKbps)
+        XCTAssertEqual(try Data(contentsOf: cached.url), Data(repeating: 42, count: 1024))
+        XCTAssertEqual(restarted.totalCacheBytes, 1024)
+    }
+
 }

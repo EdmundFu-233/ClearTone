@@ -18,12 +18,17 @@
 #include <QNetworkReply>
 #include <QNetworkRequest>
 #include <QStorageInfo>
-#include <QThread>
+#include <QSaveFile>
 #include <QTimer>
 #include <QUuid>
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
+
+#ifdef Q_OS_WIN
+#include <qt_windows.h>
+#endif
 
 namespace ct {
 
@@ -40,6 +45,8 @@ QJsonObject metaToJson(const AudioCacheManager::CacheMeta& meta)
     object[QStringLiteral("sizeBytes")] = static_cast<double>(meta.sizeBytes);
     object[QStringLiteral("cachedAt")] = json::dateTimeToJson(meta.cachedAt);
     if (meta.lastAccessedAt) object[QStringLiteral("lastAccessedAt")] = json::dateTimeToJson(*meta.lastAccessedAt);
+    if (meta.invalidated) object[QStringLiteral("invalidated")] = true;
+    if (meta.measuredBitrate) object[QStringLiteral("measuredBitrate")] = true;
     return object;
 }
 
@@ -56,6 +63,8 @@ std::optional<AudioCacheManager::CacheMeta> metaFromJson(const QJsonValue& value
     if (const auto accessed = json::parseDateTime(object.value(QStringLiteral("lastAccessedAt")))) {
         meta.lastAccessedAt = *accessed;
     }
+    meta.invalidated = object.value(QStringLiteral("invalidated")).toBool();
+    meta.measuredBitrate = object.value(QStringLiteral("measuredBitrate")).toBool();
     return meta;
 }
 
@@ -73,24 +82,32 @@ const QSet<QString>& cacheExtensionSet()
 
 bool writeAtomicFile(const QString& path, const QByteArray& data)
 {
-    const QFileInfo info(path);
-    QDir().mkpath(info.absolutePath());
-    const QString temporary = path + QStringLiteral(".tmp");
-    QFile file(temporary);
-    if (!file.open(QIODevice::WriteOnly)) return false;
-    if (file.write(data) != data.size()) {
-        file.close();
-        QFile::remove(temporary);
-        return false;
-    }
-    file.close();
-    QFile::remove(path);
-    // Windows 上杀毒/索引器可能短暂持有目标文件，rename 偶发失败，重试几次。
-    for (int attempt = 0; attempt < 4; ++attempt) {
-        if (QFile::rename(temporary, path)) return true;
-        QThread::msleep(40);
-    }
-    return false;
+    QSaveFile file(path);
+    return file.open(QIODevice::WriteOnly) && file.write(data) == data.size() && file.commit();
+}
+
+bool replaceCacheFile(const QString& source, const QString& destination)
+{
+#ifdef Q_OS_WIN
+    return MoveFileExW(reinterpret_cast<LPCWSTR>(source.utf16()),
+        reinterpret_cast<LPCWSTR>(destination.utf16()), MOVEFILE_REPLACE_EXISTING) != 0;
+#else
+    return std::rename(QFile::encodeName(source).constData(), QFile::encodeName(destination).constData()) == 0;
+#endif
+}
+
+QString detectContainer(const QByteArray& bytes)
+{
+    if (bytes.startsWith("fLaC")) return QStringLiteral("flac");
+    if (bytes.mid(4, 4) == "ftyp") return QStringLiteral("m4a");
+    if (bytes.startsWith("RIFF") && bytes.mid(8, 4) == "WAVE") return QStringLiteral("wav");
+    if (bytes.startsWith("FORM") && (bytes.mid(8, 4) == "AIFF" || bytes.mid(8, 4) == "AIFC"))
+        return QStringLiteral("aiff");
+    if (bytes.startsWith("OggS") && bytes.contains("OpusHead")) return QStringLiteral("opus");
+    if (bytes.startsWith("ID3")) return QStringLiteral("mp3");
+    if (bytes.size() >= 2 && quint8(bytes[0]) == 0xff && (quint8(bytes[1]) & 0xe0) == 0xe0)
+        return (quint8(bytes[1]) & 0xf6) == 0xf0 ? QStringLiteral("aac") : QStringLiteral("mp3");
+    return {};
 }
 
 } // namespace
@@ -116,9 +133,10 @@ AudioCacheManager& AudioCacheManager::shared()
     return *instance;
 }
 
-AudioCacheManager::AudioCacheManager(QString cacheDirectory)
+AudioCacheManager::AudioCacheManager(QString cacheDirectory, std::function<QDateTime()> now)
     : m_cacheDirectory(std::move(cacheDirectory))
     , m_indexPath(QDir(m_cacheDirectory).filePath(QStringLiteral("index.json")))
+    , m_now(std::move(now))
     , m_network(new QNetworkAccessManager())
 {
     m_indexFlushTimer = new QTimer();
@@ -219,71 +237,108 @@ QString AudioCacheManager::formatBytes(qint64 bytes)
 std::optional<AudioCacheManager::CachedAudio> AudioCacheManager::cachedItem(const QString& songID)
 {
     auto it = m_index.constFind(songID);
-    if (it == m_index.constEnd()) return std::nullopt;
-    if (audioCacheRetentionPolicy::isExpired(it->cachedAt)) return std::nullopt;
-    const CacheMeta meta = it.value();
+    if (it == m_index.constEnd() || it->invalidated || audioCacheRetentionPolicy::isExpired(it->cachedAt, m_now(), audioCacheRetentionPolicy::maxAge()))
+        return std::nullopt;
+    const CacheMeta meta = *it;
     const QString path = filePathFor(songID, meta);
-    if (path.isEmpty() || !QFileInfo::exists(path)) return std::nullopt;
+    if (path.isEmpty() || !QFileInfo::exists(path)) {
+        m_index.remove(songID);
+        m_cachedSongIDs.remove(songID);
+        persistIndexSoon();
+        if (stateChanged) stateChanged();
+        return std::nullopt;
+    }
     touchAccess(songID);
     CachedAudio audio;
     audio.url = QUrl::fromLocalFile(path);
-    audio.formatName = meta.formatName;
-    audio.bitrateKbps = meta.bitrateKbps;
+    audio.bitrateKbps = meta.measuredBitrate ? meta.bitrateKbps : 0;
     return audio;
 }
 
 std::optional<AudioCacheManager::CacheMeta> AudioCacheManager::meta(const QString& songID) const
 {
     auto it = m_index.constFind(songID);
-    if (it == m_index.constEnd()) return std::nullopt;
-    if (audioCacheRetentionPolicy::isExpired(it->cachedAt)) return std::nullopt;
-    return it.value();
+    if (it == m_index.constEnd() || it->invalidated) return std::nullopt;
+    if (audioCacheRetentionPolicy::isExpired(it->cachedAt, m_now(), audioCacheRetentionPolicy::maxAge())) return std::nullopt;
+    auto result = it.value();
+    result.formatName.clear();
+    if (!result.measuredBitrate) result.bitrateKbps = 0;
+    return result;
 }
 
-void AudioCacheManager::cacheInBackground(const QString& songID, const QUrl& sourceURL, double durationSeconds)
+QUuid AudioCacheManager::cacheInBackground(const QString& songID, const QUrl& sourceURL, double durationSeconds)
 {
-    if (!m_isEnabled || songID.isEmpty() || sourceURL.isLocalFile()) return;
-    if (m_cachedSongIDs.contains(songID) || m_cachingSongIDs.contains(songID)) return;
+    if (!m_isEnabled || songID.isEmpty() || sourceURL.isLocalFile() || m_currentCachedSongID == songID
+        || m_cachingSongIDs.contains(songID) || cachedItem(songID)) return {};
     if (!hasSufficientDiskSpace()) {
         CTLog::general().warn(QStringLiteral("磁盘空间不足，跳过缓存: %1").arg(songID));
-        return;
+        return {};
     }
-    if (m_cachedSongIDs.contains(songID) || m_cachingSongIDs.contains(songID)) return;
-    m_cachingSongIDs.insert(songID);
     PendingCache job;
     job.songID = songID;
     job.sourceURL = sourceURL;
     job.durationSeconds = durationSeconds;
     job.generation = m_clearGeneration;
+    m_cachingSongIDs.insert(songID);
     m_pending.enqueue(job);
     if (stateChanged) stateChanged();
     pumpCacheQueue();
+    return job.id;
+}
+
+void AudioCacheManager::cancelCacheJob(const QUuid& id)
+{
+    for (auto it = m_pending.begin(); it != m_pending.end(); ++it) {
+        if (it->id != id) continue;
+        m_cachingSongIDs.remove(it->songID);
+        m_pending.erase(it);
+        if (stateChanged) stateChanged();
+        return;
+    }
+    if (m_runningJob && m_runningJob->id == id && m_runningReply) m_runningReply->abort();
+}
+
+bool AudioCacheManager::hasInvalidHeader(const QUrl& url)
+{
+    QFile file(url.toLocalFile());
+    if (!file.open(QIODevice::ReadOnly)) return !file.exists();
+    if (file.size() == 0) return true;
+    const QByteArray header = file.read(64);
+    // 只有明确损坏的片段才用于补足不提供解码错误详情的引擎。
+    return header.size() >= 12 && std::all_of(header.begin(), header.end(), [](char byte) { return byte == 0; });
+}
+
+void AudioCacheManager::invalidateDamagedItem(const QString& songID, const QUrl& expectedURL)
+{
+    auto it = m_index.find(songID);
+    if (it == m_index.end() || m_currentCachedSongID == songID) return;
+    const QString path = filePathFor(songID, *it);
+    if (QUrl::fromLocalFile(path) != expectedURL) return;
+    if (!QFileInfo::exists(path) || QFile::remove(path)) m_index.erase(it);
+    else it->invalidated = true;
+    m_cachedSongIDs.remove(songID);
+    persistIndex();
+    if (stateChanged) stateChanged();
 }
 
 void AudioCacheManager::clearAll()
 {
-    m_clearGeneration += 1;
+    ++m_clearGeneration;
     m_pending.clear();
     m_cachingSongIDs.clear();
-    const std::optional<QString> protectedID = m_currentCachedSongID;
-    if (protectedID && m_index.contains(*protectedID)) {
-        const CacheMeta meta = m_index.value(*protectedID);
-        m_index.clear();
-        m_index.insert(*protectedID, meta);
-        m_cachedSongIDs.clear();
-        m_cachedSongIDs.insert(*protectedID);
-    } else {
-        m_index.clear();
-        m_cachedSongIDs.clear();
-    }
+    if (m_runningReply) m_runningReply->abort();
+    const auto oldIndex = m_index;
+    m_index.clear();
     QDir dir(m_cacheDirectory);
-    QStringList files;
-    if (dir.exists()) {
-        const QStringList names = dir.entryList(QDir::Files | QDir::Hidden | QDir::System);
-        for (const QString& name : names) files.append(dir.filePath(name));
-    }
-    for (const QString& file : cacheClearDeletionTargets(files, protectedID)) {
-        QFile::remove(file);
+    QStringList paths;
+    for (const QString& name : dir.entryList(QDir::Files | QDir::Hidden | QDir::System))
+        paths.append(dir.filePath(name));
+    for (const auto& path : cacheClearDeletionTargets(paths, m_currentCachedSongID)) QFile::remove(path);
+    m_cachedSongIDs.clear();
+    for (auto it = oldIndex.constBegin(); it != oldIndex.constEnd(); ++it) {
+        if (!QFileInfo::exists(filePathFor(it.key(), *it))) continue;
+        m_index.insert(it.key(), *it);
+        if (!it->invalidated) m_cachedSongIDs.insert(it.key());
     }
     persistIndex();
     if (stateChanged) stateChanged();
@@ -339,11 +394,10 @@ void AudioCacheManager::refreshIndex()
         }
         m_index.remove(id);
         CacheMeta meta;
-        meta.formatName = QFileInfo(name).suffix().toUpper();
-        meta.bitrateKbps = DefaultTargetBitrate / 1000;
+        meta.formatName = QString();
         meta.fileExtension = QFileInfo(name).suffix().toLower();
         meta.sizeBytes = QFileInfo(file).size();
-        meta.cachedAt = QDateTime::currentDateTimeUtc();
+        meta.cachedAt = QFileInfo(file).lastModified().toUTC();
         m_index.insert(id, meta);
     }
 
@@ -352,7 +406,9 @@ void AudioCacheManager::refreshIndex()
         if (!present.contains(key)) m_index.remove(key);
     }
     m_cachedSongIDs.clear();
-    for (auto it = m_index.constBegin(); it != m_index.constEnd(); ++it) m_cachedSongIDs.insert(it.key());
+    for (auto it = m_index.constBegin(); it != m_index.constEnd(); ++it) {
+        if (!it->invalidated) m_cachedSongIDs.insert(it.key());
+    }
 
     persistIndex();
     purgeExpired();
@@ -380,9 +436,9 @@ void AudioCacheManager::persistIndexSoon()
 
 void AudioCacheManager::pumpCacheQueue()
 {
-    if (m_isRunning || m_pending.isEmpty()) return;
-    m_isRunning = true;
+    if (m_runningJob || m_pending.isEmpty()) return;
     const PendingCache job = m_pending.dequeue();
+    m_runningJob = job;
     downloadJob(job);
 }
 
@@ -399,21 +455,34 @@ void AudioCacheManager::downloadJob(const PendingCache& job)
     QNetworkRequest request(job.sourceURL);
     request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
     request.setTransferTimeout(downloadTimeoutMs);
+    request.setAttribute(QNetworkRequest::CacheLoadControlAttribute, QNetworkRequest::AlwaysNetwork);
+    request.setAttribute(QNetworkRequest::CacheSaveControlAttribute, false);
     QNetworkReply* reply = m_network->get(request);
+    m_runningReply = reply;
+    auto writeOK = std::make_shared<bool>(true);
     // 边下边写：QNetworkReply 默认把整个响应体缓存在内存里，一首无损的
     // 大小在几十 MB，会造成明显的内存尖峰（播放时内存暴涨的主因之一）。
     reply->setReadBufferSize(256 * 1024);
-    QObject::connect(reply, &QNetworkReply::readyRead, reply, [reply, file] {
-        file->write(reply->readAll());
+    QObject::connect(reply, &QNetworkReply::readyRead, reply, [reply, file, writeOK] {
+        if (!reply->isOpen()) return;
+        const auto bytes = reply->readAll();
+        if (file->write(bytes) != bytes.size()) *writeOK = false;
     });
-    QObject::connect(reply, &QNetworkReply::finished, reply, [this, job, temp, reply, file] {
+    QObject::connect(reply, &QNetworkReply::finished, reply, [this, job, temp, reply, file, writeOK] {
         reply->deleteLater();
-        file->write(reply->readAll());
+        const auto tail = reply->isOpen() ? reply->readAll() : QByteArray{};
+        if (!tail.isEmpty() && file->write(tail) != tail.size()) *writeOK = false;
         file->close();
         const int statusCode = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
         // status 0 = 非 HTTP 协议（data:/qrc 等）；HTTP 请求仍必须是 2xx。
         const bool statusOk = statusCode == 0 ? true : (statusCode >= 200 && statusCode <= 299);
-        if (reply->error() != QNetworkReply::NoError || !statusOk || file->size() <= 0) {
+        if (job.generation != m_clearGeneration || reply->error() == QNetworkReply::OperationCanceledError
+            || m_currentCachedSongID == job.songID) {
+            QFile::remove(temp);
+            finishCacheJob(job);
+            return;
+        }
+        if (!*writeOK || reply->error() != QNetworkReply::NoError || !statusOk || file->size() <= 0) {
             QFile::remove(temp);
             if (reply->error() != QNetworkReply::NoError || !statusOk) {
                 CTLog::general().warn(
@@ -428,17 +497,27 @@ void AudioCacheManager::downloadJob(const PendingCache& job)
         const QString contentType = reply->header(QNetworkRequest::ContentTypeHeader).toString();
         const std::optional<QString> mediaType =
             contentType.isEmpty() ? std::nullopt : std::optional<QString>(contentType);
-        const QString extension = extensionFor(mediaType, job.sourceURL);
-        const QString destination =
-            QDir(m_cacheDirectory).filePath(job.songID + QLatin1Char('.') + extension);
-        if (QFile::exists(destination)) QFile::remove(destination);
-        if (!QFile::rename(temp, destination)) {
+        QFile input(temp);
+        QString extension;
+        if (input.open(QIODevice::ReadOnly)) {
+            extension = detectContainer(input.read(64));
+            input.close();
+        }
+        if (extension.isEmpty()) extension = extensionFor(mediaType, job.sourceURL);
+        const QString destination = QDir(m_cacheDirectory).filePath(job.songID + QLatin1Char('.') + extension);
+        const QString oldPath = filePathFor(job.songID, m_index.value(job.songID));
+        const bool installed = replaceCacheFile(temp, destination);
+        const bool removedOld = installed
+            && (oldPath == destination || !QFileInfo::exists(oldPath) || QFile::remove(oldPath));
+        if (!installed || !removedOld) {
+            if (installed) QFile::remove(destination);
             QFile::remove(temp);
-            CTLog::general().warn(QStringLiteral("音频缓存失败 [%1]: 无法移动文件").arg(job.songID));
+            CTLog::general().warn(QStringLiteral("音频缓存失败 [%1]: 无法替换文件").arg(job.songID));
             finishCacheJob(job);
             return;
         }
-        commitDownload(job, destination, extension.toUpper(), extension, QFileInfo(destination).size());
+        // 后缀供文件定位，当前编码在播放器选定音轨后读取。
+        commitDownload(job, destination, QString(), extension, QFileInfo(destination).size());
         finishCacheJob(job);
     });
 }
@@ -453,28 +532,25 @@ void AudioCacheManager::commitDownload(const PendingCache& job, const QString& p
     }
     CacheMeta meta;
     meta.formatName = formatName;
-    meta.bitrateKbps = job.durationSeconds > 0
-        ? songQualityPolicy::derivedBitrateKbps(sizeBytes, job.durationSeconds).value_or(DefaultTargetBitrate / 1000)
-        : DefaultTargetBitrate / 1000;
+    meta.bitrateKbps = songQualityPolicy::derivedBitrateKbps(sizeBytes, job.durationSeconds).value_or(0);
+    meta.measuredBitrate = meta.bitrateKbps > 0;
     meta.fileExtension = extension;
     meta.sizeBytes = sizeBytes;
-    meta.cachedAt = QDateTime::currentDateTimeUtc();
+    meta.cachedAt = m_now();
     meta.lastAccessedAt = meta.cachedAt;
     m_index[job.songID] = meta;
     m_cachedSongIDs.insert(job.songID);
-    persistIndexSoon();
+    persistIndex();
     purgeExpired();
     trimIfNeeded();
-    CTLog::general().info(QStringLiteral("音频缓存完成: %1 %2 %3kbps (%4 bytes)")
-                              .arg(job.songID, meta.formatName)
-                              .arg(meta.bitrateKbps)
-                              .arg(meta.sizeBytes));
+    CTLog::general().info(QStringLiteral("音频缓存完成: %1 (%2 bytes)").arg(job.songID).arg(meta.sizeBytes));
 }
 
 void AudioCacheManager::finishCacheJob(const PendingCache& job)
 {
-    m_cachingSongIDs.remove(job.songID);
-    m_isRunning = false;
+    if (job.generation == m_clearGeneration) m_cachingSongIDs.remove(job.songID);
+    m_runningReply = nullptr;
+    m_runningJob.reset();
     if (stateChanged) stateChanged();
     pumpCacheQueue();
 }
@@ -483,7 +559,7 @@ void AudioCacheManager::touchAccess(const QString& songID)
 {
     auto it = m_index.find(songID);
     if (it == m_index.end()) return;
-    const QDateTime now = QDateTime::currentDateTimeUtc();
+    const QDateTime now = m_now();
     const QDateTime last = it->lastAccessedAt.value_or(it->cachedAt);
     if (last.msecsTo(now) < accessTouchIntervalMs) return;
     it->lastAccessedAt = now;
@@ -496,7 +572,7 @@ int AudioCacheManager::purgeExpired()
     for (auto it = m_index.constBegin(); it != m_index.constEnd(); ++it) {
         cachedAtByID.insert(it.key(), it.value().cachedAt);
     }
-    const QSet<QString> expired = audioCacheRetentionPolicy::expiredIDs(cachedAtByID);
+    const QSet<QString> expired = audioCacheRetentionPolicy::expiredIDs(cachedAtByID, m_now(), audioCacheRetentionPolicy::maxAge());
     if (expired.isEmpty()) return 0;
 
     int removed = 0;
@@ -504,7 +580,7 @@ int AudioCacheManager::purgeExpired()
         if (m_currentCachedSongID && songID == *m_currentCachedSongID) continue;
         auto it = m_index.constFind(songID);
         const QString path = it != m_index.constEnd() ? filePathFor(songID, it.value()) : QString();
-        if (!path.isEmpty()) QFile::remove(path);
+        if (QFileInfo::exists(path) && !QFile::remove(path)) continue;
         if (m_index.remove(songID)) {
             m_cachedSongIDs.remove(songID);
             removed += 1;
@@ -544,7 +620,7 @@ void AudioCacheManager::trimIfNeeded()
     for (const Entry& entry : entries) {
         if (totalCacheBytes() <= maxCacheBytes) break;
         if (m_currentCachedSongID && entry.id == *m_currentCachedSongID) continue;
-        QFile::remove(entry.path);
+        if (QFileInfo::exists(entry.path) && !QFile::remove(entry.path)) continue;
         if (m_index.remove(entry.id)) {
             m_cachedSongIDs.remove(entry.id);
             changed = true;

@@ -115,15 +115,17 @@ public:
     void raiseTimeChangedForTesting(double seconds);
     void raiseEndReachedForTesting();
     void raiseErrorForTesting();
+    void networkChangedForTesting(bool online) { networkChanged(online); }
+    std::function<Task<void>(int, CancellationToken)> playbackDelayOverride;
     void raiseBufferingForTesting(float cache);
 
 private:
     PlayerController();
 
     void recordHistory(const Song& song);
-    void beginPlay(const Song& song, const std::optional<double>& restoreTime, bool autoplay);
-    Task<void> loadAndPlay(Song song, quint64 generation, CancellationToken ct);
-    Task<PlayableURL> resolvePlayable(const Song& song, CancellationToken ct);
+    void beginPlay(const Song& song, const std::optional<double>& restoreTime, bool autoplay, bool refreshURL = false);
+    Task<void> loadAndPlay(Song song, quint64 generation, bool refreshURL, CancellationToken ct);
+    Task<PlayableURL> resolvePlayable(const Song& song, bool refreshURL, CancellationToken ct);
     void onPlayableResolved(
         const PlayableURL& playable, const Song& song, quint64 generation, CancellationToken ct);
     void onPlayableFailed(
@@ -137,17 +139,25 @@ private:
     void onEnginePlaying(quint64 generation, const QString& songId);
     void onEnginePaused(quint64 generation, const QString& songId);
     void onEngineEndReached(quint64 generation, const QString& songId);
-    void onEngineError(quint64 generation, const QString& songId);
+    void onEngineError(quint64 generation, const QString& songId, const MusicException& error);
     void onEngineTimeChanged(quint64 generation, double seconds);
     void onEngineLengthChanged(quint64 generation, double seconds);
     void onEngineBuffering(quint64 generation, const QString& songId, float cache);
 
     void handleTrackEnded();
     void handlePlayError(const MusicException& error, const Song& song);
-    Task<void> autoAdvanceAfterFailure(Song song, quint64 generation, CancellationToken ct);
+    Task<void> recoverAfterDelay(quint64 generation, int delayMs, CancellationToken ct);
+    Task<void> checkStallAfterDelay(quint64 generation, double initialPosition, CancellationToken ct);
+    Task<void> playbackDelay(int milliseconds, CancellationToken ct);
+    void scheduleRecovery();
+    void startStallWatch();
+    void networkChanged(bool online);
+    void cancelStallWatch();
+    void cancelCacheDownload();
+    void resetRecovery();
     Task<void> sleepTimerLoop(QDateTime end, CancellationToken ct);
-    void cancelAutoAdvance();
-    void retryAfterFailure();
+    void cancelPlaybackWork();
+    void retryAfterFailure(bool automatic = false);
     bool isPreparingPlayback() const;
     void beginRestoredPlayback(bool autoplay);
     void reloadCurrentSongForQualityChange();
@@ -178,7 +188,7 @@ private:
     QList<SongQualityOverride> loadSongQualityOverrides();
     void saveSongQualityOverrides();
 
-    static constexpr int maxConsecutiveFailures = 3;
+    static constexpr int maxRecoveryAttempts = 3;
     static constexpr int maxSongQualityOverrides = 200;
     static constexpr int progressSaveIntervalMs = 5000;
     static constexpr const char* songQualityOverridesKey = "songQualityOverrides";
@@ -209,11 +219,21 @@ private:
     bool m_hasActiveMedia = false;
 
     quint64 m_generation = 0;
-    int m_consecutiveFailures = 0;
-    QString m_retrySongID;
-    int m_sameSongRetries = 0;
+    int m_recoveryAttempts = 0;
+    std::optional<MusicException> m_recoveryError;
+    bool m_networkOnline = true;
+    bool m_bypassCache = false;
+    bool m_attemptedCache = false;
+    bool m_bufferReady = false;
+    QUrl m_sourceURL;
+    std::optional<QUrl> m_cacheCandidate;
+    QUuid m_cacheJob;
+    std::optional<double> m_cachePlaybackStart;
+    double m_lastPlaybackPosition = 0;
+    std::optional<AudioQuality> m_sourceQualityHint;
     std::shared_ptr<CancellationTokenSource> m_loadCts;
-    std::shared_ptr<CancellationTokenSource> m_autoAdvanceCts;
+    std::shared_ptr<CancellationTokenSource> m_retryCts;
+    std::shared_ptr<CancellationTokenSource> m_stallCts;
     std::shared_ptr<CancellationTokenSource> m_sleepTimerCts;
     quint64 m_seekToken = 0;
     bool m_isUserSeeking = false;

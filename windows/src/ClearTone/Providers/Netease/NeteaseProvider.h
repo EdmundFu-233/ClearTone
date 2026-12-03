@@ -26,7 +26,12 @@ class NeteaseProvider final : public IMusicProvider, public IArtistProfileProvid
 public:
     static NeteaseProvider& shared();
 
-    NeteaseProvider();
+    struct PlaybackTransport {
+        std::function<std::optional<QString>()> cookie;
+        std::function<Task<QByteArray>(QHash<QString, QString>, CancellationToken)> request;
+        std::function<Task<int>(QUrl, CancellationToken)> probe;
+    };
+    explicit NeteaseProvider(std::optional<PlaybackTransport> playbackTransport = std::nullopt);
 
     QString identifier() const override;
     QString displayName() const override;
@@ -70,8 +75,8 @@ public:
     // MARK: - 播放地址
     Task<PlayableURL> fetchPlayableURL(const QString& songID, QualityLevel quality,
         CancellationToken ct = CancellationToken::none()) override;
-    Task<bool> isStreamReachable(
-        const QUrl& url, CancellationToken ct = CancellationToken::none());
+    Task<PlayableURL> fetchPlayableURL(const QString& songID, QualityLevel quality,
+        bool forceRefresh, CancellationToken ct) override;
 
     // MARK: - 歌词
     Task<LyricResult> fetchLyrics(const QString& songID,
@@ -141,8 +146,7 @@ public:
     static Playlist mapPlaylist(const QJsonValue& dict);
     static std::optional<RadioStation> mapRadioStation(const QJsonValue& dict);
     static std::optional<ArtistMV> mapArtistMV(const QJsonValue& dict);
-    static std::optional<QString> codecName(const std::optional<QString>& encodeType,
-        const std::optional<QUrl>& url);
+    static std::optional<QString> codecName(const std::optional<QString>& responseType);
 
 private:
     struct CacheEntry {
@@ -159,8 +163,12 @@ private:
     Task<QByteArray> requestImpl(QString path, QHash<QString, QString> query,
         std::optional<QString> cookie, std::optional<int> cacheTtlSeconds, QString method,
         bool noteAuthRejection, CancellationToken ct);
-    Task<std::optional<QUrl>> fetchMatchURL(
-        const QString& songID, const std::optional<QString>& source, CancellationToken ct);
+    Task<PlayableURL> fetchPlayback(QString songID, QualityLevel quality, bool forceRefresh, CancellationToken ct);
+    Task<int> probeStream(QUrl url, QString scope, quint64 attempt, CancellationToken ct);
+    void rememberPlaybackResponse(const QByteArray& data, const QString& scope, quint64 attempt, int generation);
+    void cacheResponseLocked(const QByteArray& data, const QString& key, int ttlSeconds);
+    void removePlaybackResponseLocked(const QString& key);
+    void checkPlaybackCode(int code);
     static QUrl upgradeToHttps(const QUrl& url);
     static bool isAuthRejectionBody(const QByteArray& data);
     void noteSessionRejection();
@@ -178,6 +186,7 @@ private:
     static Task<void> runStreamPage(std::shared_ptr<StreamPlaylistState> state, int page,
         Task<QList<Song>> inner);
 
+    std::optional<PlaybackTransport> m_playbackTransport;
     HTTPClient m_session;
     HTTPClient m_probeClient;
 
@@ -189,8 +198,14 @@ private:
     std::mutex m_playlistGate;
     QHash<QString, PlaylistTrackEntry> m_playlistTrackCache;
 
-    std::mutex m_reachGate;
-    QHash<QString, QDateTime> m_reachCache;
+    struct ReachabilityEntry {
+        QUrl url;
+        int status = 0;
+        QDateTime expiresAt;
+    };
+    QHash<QString, ReachabilityEntry> m_reachCache;
+    QHash<QString, quint64> m_playbackRequests;
+    quint64 m_playbackAttempt = 0;
 
     SessionExpiryGuard m_sessionGuard;
     std::mutex m_sessionGuardGate;

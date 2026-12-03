@@ -101,6 +101,13 @@ public:
     virtual Task<ArtistDetail> fetchArtistDetail(const QString& id, CancellationToken ct) = 0;
     virtual Task<PlayableURL> fetchPlayableURL(
         const QString& songID, QualityLevel quality, CancellationToken ct) = 0;
+    virtual Task<PlayableURL> fetchPlayableURL(
+        const QString& songID, QualityLevel quality, bool forceRefresh, CancellationToken ct)
+    {
+        Q_UNUSED(forceRefresh);
+        return fetchPlayableURL(songID, quality, ct);
+    }
+
     virtual Task<LyricResult> fetchLyrics(const QString& songID, CancellationToken ct) = 0;
     virtual Task<QList<Playlist>> fetchUserPlaylists(CancellationToken ct) = 0;
     virtual Task<QList<Song>> fetchLikedSongs(CancellationToken ct) = 0;

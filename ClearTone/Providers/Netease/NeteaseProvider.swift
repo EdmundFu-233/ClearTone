@@ -33,7 +33,18 @@ public actor NeteaseProvider: MusicProvider {
     private static let responseCacheEntryLimit = 128
     private static let responseCacheByteLimit = 32 * 1024 * 1024
 
-    public init() {
+    struct PlaybackTransport: Sendable {
+        let cookie: @Sendable () -> String
+        let request: @Sendable (String, [String: String], String?) async throws -> Data
+        let probe: @Sendable (URLRequest) async throws -> Int?
+    }
+
+    private let playbackTransport: PlaybackTransport?
+
+    public init() { self.init(playbackTransport: nil) }
+
+    init(playbackTransport: PlaybackTransport?) {
+        self.playbackTransport = playbackTransport
         self.session = URLSession(configuration: Self.makeSessionConfiguration())
         self.helperSession = URLSession(
             configuration: Self.makeSessionConfiguration(),
@@ -448,135 +459,195 @@ public actor NeteaseProvider: MusicProvider {
     // MARK: - 播放地址
 
     public func fetchPlayableURL(songID: String, quality: AudioQuality.QualityLevel) async throws -> PlayableURL {
-        let cookie = try Self.loadLoginCookie() ?? ""
+        try await fetchPlayableURL(songID: songID, quality: quality, forceRefresh: false)
+    }
+
+    public func fetchPlayableURL(
+        songID: String, quality: AudioQuality.QualityLevel, forceRefresh: Bool
+    ) async throws -> PlayableURL {
+        try Task.checkCancellation()
+        let cookie = try playbackCookie()
         let level: String
         switch quality {
-        case .standard: level = "standard"
+        case .standard, .unknown: level = "standard"
         case .higher: level = "higher"
         case .exhigh: level = "exhigh"
         case .lossless: level = "lossless"
         case .hires: level = "hires"
-        case .unknown: level = "standard"
+        }
+        let query = ["id": songID, "level": level]
+        let scope = Self.cacheKey(path: "/song/url/v1", query: query, cookie: cookie)
+        if forceRefresh {
+            reachCache.removeValue(forKey: scope)
+            removeResponse(forKey: scope)
+            #if os(macOS)
+            for source in Self.matchSources {
+                removeResponse(forKey: Self.matchCacheKey(query: query, source: source, cookie: cookie))
+            }
+            #endif
+        }
+        let attempt = UUID()
+        let generation = responseCacheGeneration
+        playbackRequests[scope] = attempt
+        defer {
+            if playbackRequests[scope] == attempt { playbackRequests.removeValue(forKey: scope) }
         }
 
-        // 1) 标准信道：仅当可达且不是 30 秒试听流（br=128012）时采用，
-        //    这样 VIP 用户和免费歌曲能拿到对应音质
-        var standardURL: URL?
-        var standardQuality: AudioQuality?
-        var standardIsPreview = false
-        var standardSizeBytes: Int?
-        do {
-            let data = try await request("/song/url/v1", query: ["id": songID, "level": level], cookie: cookie, cacheTTL: 240)
-            let json = try parseJSON(data)
-            if let dataArray = json["data"] as? [[String: Any]],
-               let first = dataArray.first,
-               let urlString = first["url"] as? String,
-               let raw = URL(string: urlString) {
-                let primary = upgradeToHTTPS(raw) ?? raw
-                let br = first["br"] as? Int
-                // 试听流判定：接口在试听时返回 freeTrialInfo（如 end=30），
-                // 且 br 会出现 128012 / 128018 这类“带后缀”的标记值
-                let hasTrial = first["freeTrialInfo"] is [String: Any]
-                let isPreview = hasTrial || br == 128012 || br == 128018
-                standardURL = primary
-                standardIsPreview = isPreview
-                // FLAC（level=lossless/hires）常常 br=0，只给 size。
-                // 码率留给上层用 size×8/时长 反算，这里不拿 0 当码率。
-                standardSizeBytes = first["size"] as? Int
-                standardQuality = AudioQuality(
-                    level: Self.mapQualityLevel(first["level"] as? String),
-                    bitrate: br.map { $0 / 1000 }.flatMap { $0 > 0 ? $0 : nil },
-                    sampleRate: first["sr"] as? Int,
-                    bitDepth: nil,
-                    isActual: true,
-                    codec: Self.codecName(encodeType: first["encodeType"] as? String, url: primary)
-                )
-                if !isPreview, await isStreamReachable(primary) {
-                    return PlayableURL(url: primary, quality: standardQuality!, sizeBytes: standardSizeBytes)
+        let data = try await playbackResponse(forKey: scope) {
+            try await self.request("/song/url/v1", query: query, cookie: cookie)
+        }
+        try Task.checkCancellation()
+        let json = try parseJSON(data)
+        try checkPlaybackCode(json["code"] as? Int)
+        guard let first = (json["data"] as? [[String: Any]])?.first else { throw MusicError.invalidResponse }
+        let trackCode = first["code"] as? Int
+        let denied = trackCode.map { [-110, 401, 403].contains($0) } ?? false
+        if !denied, trackCode != 404 { try checkPlaybackCode(trackCode) }
+
+        var standard: PlayableURL?
+        var standardCDNError: MusicError?
+        if !denied, let value = first["url"] as? String, let url = streamURL(value) {
+            let br = first["br"] as? Int
+            let preview = first["freeTrialInfo"] is [String: Any] || br == 128012 || br == 128018
+            let quality = AudioQuality(
+                level: Self.mapQualityLevel(first["level"] as? String),
+                bitrate: br.map { $0 / 1000 }.flatMap { $0 > 0 ? $0 : nil },
+                sampleRate: first["sr"] as? Int, bitDepth: nil, isActual: true,
+                codec: Self.codecName((first["type"] as? String) ?? (first["encodeType"] as? String))
+            )
+            let playable = PlayableURL(url: url, quality: quality, isPreview: preview, sizeBytes: first["size"] as? Int)
+            standard = playable
+            rememberPlaybackResponse(data, key: scope, scope: scope, attempt: attempt, generation: generation)
+            if !preview {
+                let status = try await probeStream(url, scope: scope, attempt: attempt, generation: generation)
+                if let status {
+                    if (200...299).contains(status) { return playable }
+                    standardCDNError = PlaybackItemError.streamHTTPError(status)
                 }
             }
-        } catch {
-            // 标准信道失败，继续走回退信道
+        } else if denied || (first["fee"] as? Int).map({ [1, 4, 8].contains($0) }) == true {
+            throw MusicError.playbackAccessDenied
         }
 
-        // 2) 解灰信道：无 token 的 CDN 对象地址，返回完整歌曲文件且全球可访问。
-        //    非 VIP 听版权歌曲时标准信道只给 30 秒试听，这里能拿到全曲。
-        //
-        //    串行遍历：unm 不通再试 gdmusic，行为可预期。
-        //    曾试过 withTaskGroup 并发，两条探测会互相争抢带宽，冷启动时
-        //    更容易双双超时，反而错过本来可用的一条。
         #if os(macOS)
-        for source in ["unm", "gdmusic"] {
-            if let matchURL = try? await fetchMatchURL(songID: songID, source: source),
-               let upgraded = upgradeToHTTPS(matchURL),
-               await isStreamReachable(upgraded) {
-                let fallbackQuality = AudioQuality(level: .unknown, bitrate: nil, sampleRate: nil, bitDepth: nil, isActual: true)
-                return PlayableURL(url: upgraded, quality: fallbackQuality)
+        // 保留桌面已有的备用信道。标准取址的临时故障由播放器按原错误退避。
+        var fallbackError: MusicError?
+        for source in Self.matchSources {
+            let matchKey = Self.matchCacheKey(query: query, source: source, cookie: cookie)
+            do {
+                let match = try await playbackResponse(forKey: matchKey) {
+                    try await self.request("/song/url/match", query: ["id": songID, "source": source], cookie: cookie)
+                }
+                try Task.checkCancellation()
+                let json = try parseJSON(match)
+                try checkPlaybackCode(json["code"] as? Int)
+                if let value = json["data"] as? String, let url = streamURL(value),
+                   let status = try await probeStream(url, scope: scope, attempt: attempt, generation: generation),
+                   (200...299).contains(status) {
+                    rememberPlaybackResponse(match, key: matchKey, scope: scope, attempt: attempt, generation: generation)
+                    return PlayableURL(url: url, quality: AudioQuality(level: .unknown, isActual: true))
+                }
+            } catch {
+                let failure = MusicError.from(error)
+                if Task.isCancelled || failure == .cancelled { throw MusicError.cancelled }
+                if fallbackError == nil || failure.isRetryable { fallbackError = failure }
             }
         }
-
         #endif
 
-        // 3) 最后兜底：原样返回标准地址，交给 AVPlayer 再试（避免预检误杀）。
-        //    试听流仍标记 isPreview，调用方据此跳过音频缓存
-        if let url = standardURL {
-            let q = standardQuality ?? AudioQuality(level: .unknown, isActual: true)
-            return PlayableURL(url: url, quality: q, isPreview: standardIsPreview, sizeBytes: standardSizeBytes)
-        }
+        try Task.checkCancellation()
+        if let standardCDNError { throw standardCDNError }
+        // 仅在预检未取得明确拒绝时，把标准地址交给 AVPlayer。
+        if let standard { return standard }
+        #if os(macOS)
+        if let fallbackError { throw fallbackError }
+        #endif
+        if trackCode == 404 { throw MusicError.songUnavailable(reason: "网易云未提供该歌曲的音源") }
         throw MusicError.noPlayableURL
     }
 
-    private func fetchMatchURL(songID: String, source: String?) async throws -> URL? {
-        let cookie = try Self.loadLoginCookie() ?? ""
-        var query: [String: String] = ["id": songID]
-        if let source, !source.isEmpty { query["source"] = source }
-        let data = try await request("/song/url/match", query: query, cookie: cookie, cacheTTL: 240)
-        let json = try parseJSON(data)
-        guard let urlString = json["data"] as? String, let url = URL(string: urlString) else { return nil }
-        return url
+    private static let matchSources = ["unm", "gdmusic"]
+
+    private static func matchCacheKey(query: [String: String], source: String, cookie: String?) -> String {
+        cacheKey(path: "/song/url/match", query: query.merging(["source": source]) { _, new in new }, cookie: cookie)
     }
 
-    /// 纯字符串处理，可在 actor 外的并发子任务里调用
-    private nonisolated func upgradeToHTTPS(_ url: URL) -> URL? {
-        guard url.scheme?.lowercased() == "http" else { return url }
-        return URL(string: url.absoluteString.replacingOccurrences(of: "http://", with: "https://", options: .anchored))
-    }
-
-    /// 轻量预检：Range 取 1 字节，仅验证 CDN 可达性；
-    /// 用 bytes 流而非 data，响应头到达后立即取消，避免 CDN 忽略 Range 时下载整首歌
-    /// 可达性探测结果的短期记忆。
-    ///
-    /// 只记成功：缓存命中（TTL 240s）也要付一次探测，连播时逐首累积。
-    /// 失败**不记**，网络抖动恢复后能立刻重试。
-    private var reachCache: [String: Date] = [:]
-    private static let reachCacheTTL: TimeInterval = 180
-
-    /// 可达性探测。
-    ///
-    /// 超时保持 4s：实测这台机器上冷启动的 CDN 探测（DNS + TLS + Range）需要
-    /// 1.3~1.7s。曾收紧到 1.5s，结果探测几乎必然失败、完整播放地址被判死，
-    /// 退回 30 秒试听流。这是实测数据，不要再动。
-    private func isStreamReachable(_ url: URL) async -> Bool {
-        let key = url.absoluteString
-        if let at = reachCache[key],
-           Date().timeIntervalSince(at) < Self.reachCacheTTL {
-            return true
+    private func checkPlaybackCode(_ code: Int?) throws {
+        guard let code, code != 200 else { return }
+        if code == 429 || code == 405 { throw MusicError.rateLimited }
+        if [301, 401, 403].contains(code) {
+            if code != 301 { noteSessionRejection() }
+            throw MusicError.apiError(code: code, message: "网易云拒绝了播放地址请求")
         }
-        var request = URLRequest(url: url)
-        request.httpMethod = "GET"
+        throw MusicError.apiError(code: code, message: "播放地址请求失败")
+    }
+
+    private func streamURL(_ value: String) -> URL? {
+        guard let url = URL(string: value), let host = url.host, !host.isEmpty else { return nil }
+        if url.scheme?.lowercased() == "https" { return url }
+        guard url.scheme?.lowercased() == "http", var parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return nil }
+        parts.scheme = "https"
+        return parts.url
+    }
+
+    private var playbackRequests: [String: UUID] = [:]
+    private struct ReachabilityEntry {
+        let url: URL
+        let status: Int
+        let expiresAt: Date
+    }
+    private var reachCache: [String: ReachabilityEntry] = [:]
+
+    private func removeResponse(forKey key: String) {
+        if let entry = responseCache.removeValue(forKey: key) { responseCacheBytes -= entry.data.count }
+    }
+
+    private func playbackResponse(forKey key: String, load: () async throws -> Data) async throws -> Data {
+        if let cached = cachedResponse(forKey: key) { return cached }
+        return try await load()
+    }
+
+    private func rememberPlaybackResponse(_ data: Data, key: String, scope: String, attempt: UUID, generation: Int) {
+        guard playbackRequests[scope] == attempt, !Task.isCancelled, cachedResponse(forKey: key) == nil else { return }
+        cacheResponse(data, forKey: key, ttl: 240, generation: generation)
+    }
+
+    /// 只读取响应头，避免忽略 Range 的 CDN 让预检变成整曲下载。
+    private func probeStream(_ url: URL, scope: String, attempt: UUID, generation: Int) async throws -> Int? {
+        try Task.checkCancellation()
+        if let cached = reachCache[scope], cached.url == url, cached.expiresAt > Date() { return cached.status }
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 4)
         request.setValue("bytes=0-0", forHTTPHeaderField: "Range")
-        request.timeoutInterval = 4
         do {
-            let (bytes, response) = try await session.bytes(for: request)
-            defer { bytes.task.cancel() }
-            guard let http = response as? HTTPURLResponse else { return false }
-            let ok = (200...299).contains(http.statusCode)
-            if ok { reachCache[key] = Date() }
-            return ok
+            let status = try await playbackProbe(request)
+            try Task.checkCancellation()
+            if let status, (200...299).contains(status), playbackRequests[scope] == attempt, generation == responseCacheGeneration {
+                if reachCache.count >= Self.responseCacheEntryLimit {
+                    reachCache = reachCache.filter { $0.value.expiresAt > Date() }
+                    if reachCache.count >= Self.responseCacheEntryLimit,
+                       let oldest = reachCache.min(by: { $0.value.expiresAt < $1.value.expiresAt }) {
+                        reachCache.removeValue(forKey: oldest.key)
+                    }
+                }
+                reachCache[scope] = ReachabilityEntry(url: url, status: status, expiresAt: Date().addingTimeInterval(180))
+            }
+            return status
         } catch {
-            // 失败不记忆：网络问题恢复后应该重试
-            return false
+            if Task.isCancelled || MusicError.from(error) == .cancelled { throw MusicError.cancelled }
+            return nil
         }
+    }
+
+    private func playbackCookie() throws -> String {
+        if let playbackTransport { return playbackTransport.cookie() }
+        return try Self.loadLoginCookie() ?? ""
+    }
+
+    private func playbackProbe(_ request: URLRequest) async throws -> Int? {
+        if let playbackTransport { return try await playbackTransport.probe(request) }
+        let (bytes, response) = try await session.bytes(for: request)
+        defer { bytes.task.cancel() }
+        return (response as? HTTPURLResponse)?.statusCode
     }
 
     // MARK: - 歌词
@@ -819,6 +890,10 @@ public actor NeteaseProvider: MusicProvider {
         /// 只有旁证探针自己要传 false：否则探针返回 301 会再次触发探针，递归下去。
         noteAuthRejection: Bool = true
     ) async throws -> Data {
+        let isPlaybackURL = path == "/song/url/v1" || path == "/song/url/match"
+        if isPlaybackURL, let playbackTransport {
+            return try await playbackTransport.request(path, query, cookie)
+        }
         let cacheKey = Self.cacheKey(path: path, query: query, cookie: cookie)
         let cacheGeneration = responseCacheGeneration
         // 写操作永远不读缓存
@@ -842,6 +917,11 @@ public actor NeteaseProvider: MusicProvider {
             try await helper.startIfNeeded()
             let url = try await helper.makeURL(path: path, query: query)
             var request = URLRequest(url: url)
+            if isPlaybackURL {
+                // 取址缓存和精确失效由 Swift 管理，helper 不重复缓存签名地址。
+                request.cachePolicy = .reloadIgnoringLocalCacheData
+                request.setValue("true", forHTTPHeaderField: "X-ApiCache-Bypass")
+            }
             request.httpMethod = method
             if method == "POST" {
                 request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
@@ -1155,20 +1235,16 @@ public actor NeteaseProvider: MusicProvider {
     /// 播放源的实际编码。播放栏要显示「编码 + 码率」——
     /// 只写「极高 320k」看不出是 MP3 还是 AAC，无损也看不出是不是 FLAC。
     ///
-    /// 优先用接口的 `encodeType`，缺失时退回 URL 扩展名
-    /// （Netease 的 CDN 路径就是 `xxx.flac` / `xxx.mp3` / `xxx.m4a`）。
-    nonisolated static func codecName(encodeType: String?, url: URL?) -> String? {
-        let raw = (encodeType?.trimmingCharacters(in: .whitespaces)).flatMap { $0.isEmpty ? nil : $0 }
-        let token = raw ?? url?.pathExtension
-        guard let token = token?.lowercased(), !token.isEmpty else { return nil }
-        switch token {
+    /// 只接受接口响应中明确的编码名称。M4A、WAV 等容器由音轨探测。
+    nonisolated static func codecName(_ value: String?) -> String? {
+        switch value?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
         case "mp3": return "MP3"
-        case "aac", "m4a", "m4b": return "AAC"
+        case "aac": return "AAC"
         case "flac": return "FLAC"
         case "alac": return "ALAC"
         case "opus": return "OPUS"
-        case "wav", "wave": return "WAV"
-        default: return token.uppercased()
+        case "pcm": return "PCM"
+        default: return nil
         }
     }
 }

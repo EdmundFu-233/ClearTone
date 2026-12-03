@@ -1,17 +1,26 @@
 #pragma once
 
+#include "Core/Models/MusicError.h"
+
 #include <QUrl>
 
 #include <functional>
 #include <memory>
+#include <optional>
 
 namespace ct {
+
+struct AudioTrackFormat {
+    std::optional<QString> codec;
+    std::optional<int> bitrateKbps;
+};
 
 struct AudioEngineCallbacks {
     std::function<void()> onPlaying;
     std::function<void()> onPaused;
     std::function<void()> onEndReached;
-    std::function<void()> onError;
+    std::function<void(const MusicException&)> onError;
+    std::function<void(const AudioTrackFormat&)> onAudioFormat;
     std::function<void(double)> onTimeChanged;
     std::function<void(double)> onDurationChanged;
     std::function<void(float)> onBuffering;
@@ -34,6 +43,6 @@ public:
     virtual double duration() const = 0;
 };
 
-std::unique_ptr<AudioEngine> createDefaultAudioEngine();
+std::unique_ptr<AudioEngine> createDefaultAudioEngine(bool useSystemAudio = true);
 
 } // namespace ct

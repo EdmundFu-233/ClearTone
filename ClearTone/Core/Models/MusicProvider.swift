@@ -25,6 +25,7 @@ public protocol MusicProvider: Sendable {
     func fetchArtistDetail(id: String) async throws -> ArtistDetail
     func fetchArtistDetail(id: String, forceRefresh: Bool) async throws -> ArtistDetail
     func fetchPlayableURL(songID: String, quality: AudioQuality.QualityLevel) async throws -> PlayableURL
+    func fetchPlayableURL(songID: String, quality: AudioQuality.QualityLevel, forceRefresh: Bool) async throws -> PlayableURL
     func fetchLyrics(songID: String) async throws -> LyricResult
     func fetchUserPlaylists() async throws -> [Playlist]
     func fetchLikedSongs() async throws -> [Song]
@@ -41,6 +42,10 @@ public protocol MusicProvider: Sendable {
 }
 
 public extension MusicProvider {
+    func fetchPlayableURL(songID: String, quality: AudioQuality.QualityLevel, forceRefresh: Bool) async throws -> PlayableURL {
+        try await fetchPlayableURL(songID: songID, quality: quality)
+    }
+
     func fetchLikedSongIDs() async throws -> [String] {
         try await fetchLikedSongs().map(\.id)
     }

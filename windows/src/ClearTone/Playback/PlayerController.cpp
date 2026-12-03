@@ -11,6 +11,7 @@
 #include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonObject>
+#include <QNetworkInformation>
 
 #include <algorithm>
 #include <cmath>
@@ -96,6 +97,14 @@ PlayerController::PlayerController()
     loadPersistedState(settings.resumePlaybackOnLaunch);
     setPreferredQuality(settings.preferredQuality);
     setRequestedQualityValue(songQualityPolicy::effectiveGlobalLevel(m_preferredQuality, m_isAccountVIP));
+    if (!QNetworkInformation::instance()) QNetworkInformation::loadDefaultBackend();
+    if (auto* network = QNetworkInformation::instance()) {
+        const auto update = [this](QNetworkInformation::Reachability reachability) {
+            networkChanged(reachability != QNetworkInformation::Reachability::Disconnected);
+        };
+        update(network->reachability());
+        QObject::connect(network, &QNetworkInformation::reachabilityChanged, network, update);
+    }
 }
 
 // MARK: - 播放控制
@@ -120,9 +129,7 @@ void PlayerController::playCurrent()
 
 void PlayerController::playSong(const Song& song)
 {
-    m_consecutiveFailures = 0;
-    m_sameSongRetries = 0;
-    m_retrySongID = song.id;
+    resetRecovery();
     recordHistory(song);
     beginPlay(song, std::nullopt, true);
 }
@@ -141,43 +148,45 @@ void PlayerController::recordHistory(const Song& song)
     if (onRecentlyPlayedChanged) onRecentlyPlayedChanged();
 }
 
-void PlayerController::beginPlay(const Song& song, const std::optional<double>& restoreTime, bool autoplay)
+void PlayerController::beginPlay(const Song& song, const std::optional<double>& restoreTime, bool autoplay,
+    bool refreshURL)
 {
     m_generation += 1;
     const quint64 generation = m_generation;
-    cancelAutoAdvance();
+    cancelPlaybackWork();
     if (m_loadCts) m_loadCts->cancel();
     m_loadCts = std::make_shared<CancellationTokenSource>();
     const CancellationToken ct = m_loadCts->token();
-    if (m_retrySongID != song.id) {
-        m_retrySongID = song.id;
-        m_sameSongRetries = 0;
-    }
     m_isUserSeeking = false;
     setActualQuality(std::nullopt);
     setIsCurrentFromCache(false);
     detachCurrentMedia();
+    m_sourceURL.clear();
+    m_cacheCandidate.reset();
+    m_bufferReady = false;
+    m_sourceQualityHint.reset();
     AudioCacheManager::shared().setCurrentCachedSong(std::nullopt);
 
     setPlaybackState(autoplay ? makeState(PlaybackState::Kind::Loading, song.id)
                               : makeState(PlaybackState::Kind::Paused, song.id));
     setCurrentSong(song);
     setDuration(song.duration);
-    setCurrentTime(restoreTime.value_or(0));
+    m_lastPlaybackPosition = restoreTime.value_or(0);
+    setCurrentTime(m_lastPlaybackPosition);
     setBufferedTime(0);
     m_pendingRestoreTime = restoreTime;
     m_pendingAutoplay = autoplay;
     m_pendingUrl.reset();
     persistState();
     m_isLoadInFlight = true;
-    m_pendingLoadTask.emplace(loadAndPlay(song, generation, ct));
+    m_pendingLoadTask.emplace(loadAndPlay(song, generation, refreshURL, ct));
     m_pendingLoadTask->start();
 }
 
-Task<void> PlayerController::loadAndPlay(Song song, quint64 generation, CancellationToken ct)
+Task<void> PlayerController::loadAndPlay(Song song, quint64 generation, bool refreshURL, CancellationToken ct)
 {
     try {
-        const PlayableURL playable = co_await resolvePlayable(song, ct);
+        const PlayableURL playable = co_await resolvePlayable(song, refreshURL, ct);
         onPlayableResolved(playable, song, generation, ct);
     } catch (const MusicException& error) {
         onPlayableFailed(error, song, generation, ct);
@@ -186,7 +195,7 @@ Task<void> PlayerController::loadAndPlay(Song song, quint64 generation, Cancella
     }
 }
 
-Task<PlayableURL> PlayerController::resolvePlayable(const Song& song, CancellationToken ct)
+Task<PlayableURL> PlayerController::resolvePlayable(const Song& song, bool refreshURL, CancellationToken ct)
 {
     if (song.source == SongSource::Local) {
         if (!song.localFileURL || song.localFileURL->isEmpty()) throw MusicException::fileNotFound();
@@ -203,29 +212,26 @@ Task<PlayableURL> PlayerController::resolvePlayable(const Song& song, Cancellati
 
     const std::optional<QualityLevel> overridden = qualityOverrideFor(song.id);
     const QualityLevel level = songQualityPolicy::effectiveLevel(overridden, m_requestedQuality);
-    if (songQualityPolicy::useLocalCache(overridden.has_value())) {
+    if (!m_bypassCache && songQualityPolicy::useLocalCache(overridden.has_value())) {
         if (auto cached = AudioCacheManager::shared().cachedItem(song.id)) {
-            AudioCacheManager::shared().setCurrentCachedSong(song.id);
             PlayableURL playable;
             playable.url = cached->url.toString();
             AudioQuality quality;
             quality.level = QualityLevel::Unknown;
-            quality.bitrate = cached->bitrateKbps;
+            if (cached->bitrateKbps > 0) quality.bitrate = cached->bitrateKbps;
             quality.isActual = true;
-            quality.codec = cached->formatName;
             playable.quality = quality;
             playable.isCached = true;
             co_return playable;
         }
     }
 
+    if (!m_networkOnline)
+        throw MusicException(m_bypassCache ? MusicErrorKind::DamagedAudioCache : MusicErrorKind::NetworkUnavailable);
     if (m_provider == nullptr) throw MusicException::unknown(QStringLiteral("未设置音乐提供者"));
-    PlayableURL remote = co_await m_provider->fetchPlayableURL(song.id, level, ct);
+    PlayableURL remote = co_await m_provider->fetchPlayableURL(song.id, level, refreshURL, ct);
     if (!remote.quality.bitrate) {
         remote.quality.bitrate = songQualityPolicy::derivedBitrateKbps(remote.sizeBytes, song.duration);
-    }
-    if (songQualityPolicy::shouldWriteCache(overridden.has_value(), remote.isPreview)) {
-        AudioCacheManager::shared().cacheInBackground(song.id, toUrl(remote.url), song.duration);
     }
     co_return remote;
 }
@@ -236,8 +242,15 @@ void PlayerController::onPlayableResolved(
     if (generation != m_generation || ct.isCancellationRequested()) return;
     if (m_playbackState.songId != song.id) return;
     m_isLoadInFlight = false;
+    m_sourceURL = toUrl(playable.url);
+    m_sourceQualityHint = playable.quality;
     setActualQuality(playable.quality);
     setIsCurrentFromCache(playable.isCached);
+    if (playable.isCached) AudioCacheManager::shared().setCurrentCachedSong(song.id);
+    if (!m_sourceURL.isLocalFile() && song.source == SongSource::Netease
+        && songQualityPolicy::shouldWriteCache(qualityOverrideFor(song.id).has_value(), playable.isPreview)) {
+        m_cacheCandidate = m_sourceURL;
+    }
     CTLog::playback().info(QStringLiteral("播放源: %1 id=%2 质量=%3")
                                .arg(playable.isCached ? QStringLiteral("缓存") : QStringLiteral("在线"), song.id,
                                    quality::displayName(playable.quality.level)));
@@ -259,7 +272,10 @@ void PlayerController::onPlayableFailed(
 void PlayerController::startPlayback(const QUrl& url, const Song& song, quint64 generation)
 {
     detachCurrentMedia();
+    m_pendingUrl.reset();
     if (playbackStartOverride) {
+        m_hasActiveMedia = true;
+        startStallWatch();
         setPlaybackState(makeState(PlaybackState::Kind::Loading, song.id));
         playbackStartOverride(url);
         return;
@@ -270,7 +286,6 @@ void PlayerController::startPlayback(const QUrl& url, const Song& song, quint64 
         handlePlayError(MusicException::unknown(error.message()), song);
         return;
     }
-    applyVolumeToPlayer();
     setPlaybackState(makeState(PlaybackState::Kind::Loading, song.id));
 
     const QString songId = song.id;
@@ -278,7 +293,17 @@ void PlayerController::startPlayback(const QUrl& url, const Song& song, quint64 
     callbacks.onPlaying = [this, generation, songId] { onEnginePlaying(generation, songId); };
     callbacks.onPaused = [this, generation, songId] { onEnginePaused(generation, songId); };
     callbacks.onEndReached = [this, generation, songId] { onEngineEndReached(generation, songId); };
-    callbacks.onError = [this, generation, songId] { onEngineError(generation, songId); };
+    callbacks.onError = [this, generation, songId](const MusicException& error) {
+        onEngineError(generation, songId, error);
+    };
+    callbacks.onAudioFormat = [this, generation](const AudioTrackFormat& format) {
+        if (generation != m_generation || m_recoveryError || !m_sourceQualityHint) return;
+        auto quality = *m_sourceQualityHint;
+        const bool hasMpegLayerHint = quality.codec == QStringLiteral("MP3") || quality.codec == QStringLiteral("MP2");
+        if (!hasMpegLayerHint || format.codec != QStringLiteral("MPEG Audio")) quality.codec = format.codec;
+        if (format.bitrateKbps) quality.bitrate = format.bitrateKbps;
+        setActualQuality(std::move(quality));
+    };
     callbacks.onTimeChanged = [this, generation](double seconds) { onEngineTimeChanged(generation, seconds); };
     callbacks.onDurationChanged = [this, generation](double seconds) {
         onEngineLengthChanged(generation, seconds);
@@ -293,9 +318,12 @@ void PlayerController::startPlayback(const QUrl& url, const Song& song, quint64 
         handlePlayError(MusicException::unknown(error.message()), song);
         return;
     }
+    if (generation != m_generation || m_recoveryError || !m_pendingAutoplay) return;
     m_hasActiveMedia = true;
+    applyVolumeToPlayer();
+    startStallWatch();
     m_engine->play();
-    m_engine->setRate(m_playbackRate);
+    if (generation == m_generation && m_hasActiveMedia) m_engine->setRate(m_playbackRate);
 }
 
 void PlayerController::ensureEngine()
@@ -359,8 +387,11 @@ void PlayerController::setEngine(std::unique_ptr<AudioEngine> engine)
 void PlayerController::onEnginePlaying(quint64 generation, const QString& songId)
 {
     if (generation != m_generation) return;
-    if (m_playbackState.songId != songId) return;
-    m_consecutiveFailures = 0;
+    if (m_playbackState.songId != songId || m_recoveryError || !m_hasActiveMedia) return;
+    if (!m_pendingAutoplay) {
+        if (m_engine && m_engineStarted) m_engine->pause();
+        return;
+    }
 
     if (m_engine && m_engineStarted) {
         const double actual = m_engine->duration();
@@ -372,14 +403,15 @@ void PlayerController::onEnginePlaying(quint64 generation, const QString& songId
         }
     }
 
-    if (m_pendingRestoreTime && *m_pendingRestoreTime > 1 && m_duration > 0
-        && *m_pendingRestoreTime < m_duration) {
-        const double target = std::min(*m_pendingRestoreTime, std::max(m_duration - 0.5, 0.0));
+    if (m_pendingRestoreTime && *m_pendingRestoreTime > 0) {
+        const double target = m_duration > 0 ? std::min(*m_pendingRestoreTime, std::max(m_duration - 0.1, 0.0))
+                                             : *m_pendingRestoreTime;
         m_isUserSeeking = true;
         if (m_engine) m_engine->setPosition(target);
         m_isUserSeeking = false;
-        setCurrentTime(*m_pendingRestoreTime);
-        if (timeUpdated) timeUpdated(*m_pendingRestoreTime);
+        m_lastPlaybackPosition = target;
+        setCurrentTime(target);
+        if (timeUpdated) timeUpdated(target);
     }
     m_pendingRestoreTime.reset();
 
@@ -400,26 +432,45 @@ void PlayerController::onEnginePaused(quint64 generation, const QString& songId)
 void PlayerController::onEngineEndReached(quint64 generation, const QString& songId)
 {
     if (generation != m_generation) return;
-    if (m_playbackState.songId != songId) return;
+    if (m_playbackState.songId != songId || !m_pendingAutoplay || m_recoveryError || !m_hasActiveMedia) return;
     setPlaybackState(makeState(PlaybackState::Kind::Ended, songId));
     handleTrackEnded();
 }
 
-void PlayerController::onEngineError(quint64 generation, const QString& songId)
+void PlayerController::onEngineError(quint64 generation, const QString& songId, const MusicException& error)
 {
-    if (generation != m_generation) return;
-    if (!m_currentSong || m_currentSong->id != songId) return;
-    handlePlayError(MusicException::unknown(QStringLiteral("播放中断")), *m_currentSong);
+    if (generation != m_generation || !m_currentSong || m_currentSong->id != songId || m_recoveryError) return;
+    if (m_isCurrentFromCache && (error.kind() == MusicErrorKind::DamagedAudioCache
+            || (error.kind() == MusicErrorKind::Unknown && AudioCacheManager::hasInvalidHeader(m_sourceURL)))) {
+        handlePlayError(MusicException(MusicErrorKind::DamagedAudioCache), *m_currentSong);
+    } else if (!m_sourceURL.isLocalFile() && !m_sourceURL.isEmpty() && error.kind() == MusicErrorKind::Unknown) {
+        handlePlayError(MusicException(MusicErrorKind::PlaybackStalled), *m_currentSong);
+    } else if (!m_isCurrentFromCache && error.kind() == MusicErrorKind::DamagedAudioCache) {
+        handlePlayError(MusicException::unsupportedFormat(QStringLiteral("无法解码")), *m_currentSong);
+    } else {
+        handlePlayError(error, *m_currentSong);
+    }
 }
 
 void PlayerController::onEngineTimeChanged(quint64 generation, double seconds)
 {
-    if (generation != m_generation) return;
-    if (m_isUserSeeking || !m_currentSong) return;
-    if (!std::isfinite(seconds)) return;
+    if (generation != m_generation || m_isUserSeeking || !m_currentSong || m_recoveryError
+        || !m_pendingAutoplay || !m_hasActiveMedia || m_pendingRestoreTime || !std::isfinite(seconds)
+        || seconds < 0) return;
+    const bool advanced = seconds > m_lastPlaybackPosition + 0.01;
+    if (advanced && m_playbackState.isPlaying()) cancelStallWatch();
+    m_lastPlaybackPosition = seconds;
     setCurrentTime(seconds);
     if (timeUpdated) timeUpdated(seconds);
     persistProgressThrottled();
+
+    if (!advanced || !m_bufferReady || !m_networkOnline || !m_cacheCandidate || m_attemptedCache
+        || !m_playbackState.isPlaying() || generation != m_generation) return;
+    if (!m_cachePlaybackStart) m_cachePlaybackStart = seconds;
+    if (seconds - *m_cachePlaybackStart < 6) return;
+    m_cacheJob = AudioCacheManager::shared().cacheInBackground(m_currentSong->id, *m_cacheCandidate, m_duration);
+    m_cacheCandidate.reset();
+    m_attemptedCache = !m_cacheJob.isNull();
 }
 
 void PlayerController::onEngineLengthChanged(quint64 generation, double seconds)
@@ -432,17 +483,15 @@ void PlayerController::onEngineLengthChanged(quint64 generation, double seconds)
 
 void PlayerController::onEngineBuffering(quint64 generation, const QString& songId, float cache)
 {
-    if (generation != m_generation) return;
-    if (m_playbackState.songId != songId) return;
-    if (cache < 100) {
-        if (m_pendingAutoplay && m_playbackState.kind != PlaybackState::Kind::Paused
-            && m_playbackState.kind != PlaybackState::Kind::Failed) {
-            setPlaybackState(makeState(PlaybackState::Kind::Buffering, songId));
-        }
-    } else if (m_playbackState.kind == PlaybackState::Kind::Buffering
-        || m_playbackState.kind == PlaybackState::Kind::Loading) {
-        setPlaybackState(m_pendingAutoplay ? makeState(PlaybackState::Kind::Playing, songId)
-                                           : makeState(PlaybackState::Kind::Paused, songId));
+    if (generation != m_generation || m_playbackState.songId != songId || m_recoveryError
+        || !m_pendingAutoplay) return;
+    m_bufferReady = cache >= 100;
+    if (!m_bufferReady) {
+        cancelCacheDownload();
+        setPlaybackState(makeState(PlaybackState::Kind::Buffering, songId));
+        startStallWatch();
+    } else if (m_playbackState.isBuffering()) {
+        setPlaybackState(makeState(PlaybackState::Kind::Playing, songId));
     }
 }
 
@@ -466,7 +515,7 @@ void PlayerController::raiseEndReachedForTesting()
 void PlayerController::raiseErrorForTesting()
 {
     if (!m_currentSong) return;
-    onEngineError(m_generation, m_currentSong->id);
+    onEngineError(m_generation, m_currentSong->id, MusicException::unknown(QStringLiteral("播放中断")));
 }
 
 void PlayerController::raiseBufferingForTesting(float cache)
@@ -480,7 +529,7 @@ void PlayerController::raiseBufferingForTesting(float cache)
 void PlayerController::pause()
 {
     m_pendingAutoplay = false;
-    cancelAutoAdvance();
+    cancelPlaybackWork();
     if (m_engine && m_engineStarted) m_engine->pause();
     if (m_playbackState.kind == PlaybackState::Kind::Failed) {
         updateNowPlayingPlaybackState();
@@ -523,16 +572,18 @@ void PlayerController::resume()
         updateNowPlayingPlaybackState();
         return;
     }
-    if (!m_engine || !m_engineStarted) {
+    if (!m_engine || !m_engineStarted || !m_hasActiveMedia) {
         beginRestoredPlayback(true);
         return;
     }
     if (m_duration > 0 && m_currentTime >= std::max(m_duration - 0.5, 0.0)) {
+        resetRecovery();
         beginPlay(*m_currentSong, std::nullopt, true);
         return;
     }
     m_pendingAutoplay = true;
     m_engine->resume();
+    startStallWatch();
     if (!m_playbackState.songId.isEmpty()) {
         setPlaybackState(makeState(PlaybackState::Kind::Playing, m_playbackState.songId));
     }
@@ -548,7 +599,7 @@ bool PlayerController::isPreparingPlayback() const
 void PlayerController::beginRestoredPlayback(bool autoplay)
 {
     if (!m_currentSong) return;
-    if (m_engine && m_engineStarted) return;
+    if (m_hasActiveMedia) return;
     beginPlay(*m_currentSong, m_currentTime > 0 ? std::optional<double>(m_currentTime) : std::nullopt, autoplay);
 }
 
@@ -575,15 +626,16 @@ void PlayerController::togglePlayPause()
     }
 }
 
-void PlayerController::retryAfterFailure()
+void PlayerController::retryAfterFailure(bool automatic)
 {
-    m_consecutiveFailures = 0;
-    m_sameSongRetries = 0;
-    if (m_currentSong) {
-        beginPlay(*m_currentSong, std::nullopt, true);
-    } else {
-        playCurrent();
-    }
+    if (!m_currentSong || !m_recoveryError) return;
+    m_pendingAutoplay = true;
+    if (!automatic) m_recoveryAttempts = 0;
+    if (!m_networkOnline && m_currentSong->source == SongSource::Netease && m_recoveryError->isRetryable()) return;
+    const bool refreshURL = m_recoveryError->isRetryable() || m_recoveryError->kind() == MusicErrorKind::NoPlayableURL;
+    m_recoveryError.reset();
+    const auto position = m_lastPlaybackPosition > 0 ? std::optional<double>(m_lastPlaybackPosition) : std::nullopt;
+    beginPlay(*m_currentSong, position, true, refreshURL);
 }
 
 void PlayerController::next()
@@ -617,6 +669,8 @@ void PlayerController::previewSeek(double time)
 void PlayerController::commitSeek(double time)
 {
     if (!std::isfinite(time)) return;
+    cancelCacheDownload();
+    cancelStallWatch();
     m_isUserSeeking = true;
     setCurrentTime(time);
     if (timeUpdated) timeUpdated(time);
@@ -627,6 +681,7 @@ void PlayerController::commitSeek(double time)
         m_pendingRestoreTime = time;
     }
     m_isUserSeeking = false;
+    startStallWatch();
     updateNowPlayingElapsedTime();
     if (m_currentSong) persistState();
 }
@@ -819,10 +874,10 @@ void PlayerController::reloadCurrentSongForQualityChange()
     if (!m_currentSong) return;
     // 启动恢复的歌曲处于静止暂停态（尚未开始加载或创建播放引擎）时，
     // 切换音质或恢复 VIP 状态不得提前发起加载或自动播放，必须等用户主动点击播放。
-    if (!m_hasActiveMedia && !m_isLoadInFlight && !m_pendingUrl) return;
-    const double time = m_currentTime;
-    const bool autoplay =
-        m_playbackState.isPlaying() || m_playbackState.isBuffering() || m_pendingAutoplay;
+    if (!m_hasActiveMedia && !m_isLoadInFlight && !m_pendingUrl && !m_recoveryError) return;
+    const double time = m_lastPlaybackPosition;
+    const bool autoplay = m_pendingAutoplay;
+    resetRecovery();
     beginPlay(*m_currentSong, time > 0 ? std::optional<double>(time) : std::nullopt, autoplay);
 }
 
@@ -921,7 +976,8 @@ Task<void> PlayerController::sleepTimerLoop(QDateTime end, CancellationToken ct)
 
 void PlayerController::handleTrackEnded()
 {
-    m_consecutiveFailures = 0;
+    m_pendingAutoplay = false;
+    cancelPlaybackWork();
     QueueItem* item = m_queue.handleEnded();
     if (item != nullptr) {
         notifyQueueChanged();
@@ -934,71 +990,127 @@ void PlayerController::handleTrackEnded()
 
 void PlayerController::handlePlayError(const MusicException& error, const Song& song)
 {
-    if (m_playbackState.kind == PlaybackState::Kind::Failed && m_playbackState.songId == song.id) return;
-
-    const QString message = error.userFacingMessage();
-    setPlaybackState(makeState(PlaybackState::Kind::Failed, song.id, message));
-    CTLog::playback().error(QStringLiteral("播放失败 [%1]: %2").arg(song.title, message));
-    if (onError) onError(song.id, message);
-
-    if (!m_pendingAutoplay) {
-        return;
+    if (m_recoveryError || !m_currentSong || m_currentSong->id != song.id) return;
+    const QString songID = song.id;
+    const bool damagedCache = m_isCurrentFromCache && error.kind() == MusicErrorKind::DamagedAudioCache;
+    const QUrl failedURL = m_sourceURL;
+    if (!error.isCancelled()) m_recoveryError = error;
+    else m_pendingAutoplay = false;
+    cancelPlaybackWork();
+    detachCurrentMedia();
+    m_sourceURL.clear();
+    m_pendingUrl.reset();
+    AudioCacheManager::shared().setCurrentCachedSong(std::nullopt);
+    if (damagedCache) {
+        AudioCacheManager::shared().invalidateDamagedItem(songID, failedURL);
+        m_bypassCache = true;
     }
-
-    m_consecutiveFailures += 1;
-    if (m_consecutiveFailures >= maxConsecutiveFailures) {
-        CTLog::playback().warn(
-            QStringLiteral("连续失败 %1 次，停止自动切换").arg(m_consecutiveFailures));
-        return;
+    setActualQuality(std::nullopt);
+    setIsCurrentFromCache(false);
+    setCurrentTime(m_lastPlaybackPosition);
+    if (timeUpdated) timeUpdated(m_currentTime);
+    if (error.isCancelled()) {
+        setPlaybackState(makeState(PlaybackState::Kind::Paused, songID));
+    } else {
+        const QString reason = error.userFacingMessage();
+        setPlaybackState(makeState(PlaybackState::Kind::Failed, songID, reason));
+        if (onError) onError(songID, reason);
+        scheduleRecovery();
     }
-
-    const quint64 generation = m_generation;
-    cancelAutoAdvance();
-    auto cts = std::make_shared<CancellationTokenSource>();
-    m_autoAdvanceCts = cts;
-    ct::detach(autoAdvanceAfterFailure(song, generation, cts->token()));
+    updateNowPlayingPlaybackState();
+    persistState();
 }
 
-Task<void> PlayerController::autoAdvanceAfterFailure(Song song, quint64 generation, CancellationToken ct)
+void PlayerController::networkChanged(bool online)
 {
-    const bool refreshUrl = m_currentSong && song.id == m_currentSong->id && m_sameSongRetries < 1;
-    if (refreshUrl) {
-        m_sameSongRetries += 1;
-        try {
-            co_await ct::Delay(800, ct);
-        } catch (const MusicException&) {
-            co_return;
-        }
-        if (generation != m_generation) co_return;
-        const std::optional<double> resumeTime =
-            m_currentTime > 3 ? std::optional<double>(m_currentTime) : std::nullopt;
-        beginPlay(song, resumeTime, true);
-        co_return;
+    m_networkOnline = online;
+    if (online) scheduleRecovery();
+    else {
+        if (auto retry = std::exchange(m_retryCts, {})) retry->cancel();
+        cancelCacheDownload();
     }
+}
 
+void PlayerController::scheduleRecovery()
+{
+    if (!m_pendingAutoplay || !m_networkOnline || m_retryCts || !m_recoveryError
+        || !m_recoveryError->isRetryable() || m_recoveryAttempts >= maxRecoveryAttempts) return;
+    const bool limited = m_recoveryError->kind() == MusicErrorKind::RateLimited
+        || (m_recoveryError->kind() == MusicErrorKind::ApiError && m_recoveryError->code() == 429);
+    const int delay = limited ? 10000 * (m_recoveryAttempts + 1) : 1000 << m_recoveryAttempts;
+    m_retryCts = std::make_shared<CancellationTokenSource>();
+    ct::detach(recoverAfterDelay(m_generation, delay, m_retryCts->token()));
+}
+
+Task<void> PlayerController::playbackDelay(int milliseconds, CancellationToken ct)
+{
+    if (playbackDelayOverride) co_await playbackDelayOverride(milliseconds, ct);
+    else co_await ct::Delay(milliseconds, ct);
+}
+
+Task<void> PlayerController::recoverAfterDelay(quint64 generation, int delayMs, CancellationToken ct)
+{
     try {
-        co_await ct::Delay(1500, ct);
+        co_await playbackDelay(delayMs, ct);
     } catch (const MusicException&) {
         co_return;
     }
-    if (generation != m_generation) co_return;
-    if (m_consecutiveFailures >= maxConsecutiveFailures) co_return;
-    QueueItem* item = m_queue.next();
-    if (item == nullptr) {
-        setPlaybackState(makeState(PlaybackState::Kind::Idle));
-        updateNowPlayingPlaybackState();
+    if (ct.isCancellationRequested() || generation != m_generation || !m_pendingAutoplay || !m_networkOnline)
         co_return;
-    }
-    notifyQueueChanged();
-    beginPlay(item->song, std::nullopt, true);
+    ++m_recoveryAttempts;
+    retryAfterFailure(true);
 }
 
-void PlayerController::cancelAutoAdvance()
+void PlayerController::startStallWatch()
 {
-    if (m_autoAdvanceCts) {
-        m_autoAdvanceCts->cancel();
-        m_autoAdvanceCts.reset();
+    if (!m_pendingAutoplay || !m_hasActiveMedia || m_recoveryError || m_stallCts
+        || m_sourceURL.isEmpty() || m_sourceURL.isLocalFile()) return;
+    m_stallCts = std::make_shared<CancellationTokenSource>();
+    ct::detach(checkStallAfterDelay(m_generation, m_lastPlaybackPosition, m_stallCts->token()));
+}
+
+Task<void> PlayerController::checkStallAfterDelay(quint64 generation, double initialPosition, CancellationToken ct)
+{
+    try {
+        co_await playbackDelay(15000, ct);
+    } catch (const MusicException&) {
+        co_return;
     }
+    if (ct.isCancellationRequested() || generation != m_generation || !m_pendingAutoplay
+        || !m_hasActiveMedia || !m_currentSong || m_recoveryError) co_return;
+    m_stallCts.reset();
+    if (m_lastPlaybackPosition > initialPosition + 0.05) {
+        if (m_playbackState.isBuffering()) startStallWatch();
+        co_return;
+    }
+    handlePlayError(MusicException(m_networkOnline ? MusicErrorKind::PlaybackStalled : MusicErrorKind::NetworkUnavailable),
+        *m_currentSong);
+}
+
+void PlayerController::cancelStallWatch()
+{
+    if (auto stall = std::exchange(m_stallCts, {})) stall->cancel();
+}
+
+void PlayerController::cancelCacheDownload()
+{
+    if (!m_cacheJob.isNull()) AudioCacheManager::shared().cancelCacheJob(std::exchange(m_cacheJob, {}));
+    m_cachePlaybackStart.reset();
+}
+
+void PlayerController::cancelPlaybackWork()
+{
+    if (auto retry = std::exchange(m_retryCts, {})) retry->cancel();
+    cancelStallWatch();
+    cancelCacheDownload();
+}
+
+void PlayerController::resetRecovery()
+{
+    m_recoveryError.reset();
+    m_recoveryAttempts = 0;
+    m_attemptedCache = false;
+    m_bypassCache = false;
 }
 
 // MARK: - 持久化
@@ -1054,7 +1166,7 @@ bool PlayerController::loadPersistedState(bool restorePosition)
 void PlayerController::stopPlayback()
 {
     m_generation += 1;
-    cancelAutoAdvance();
+    cancelPlaybackWork();
     if (m_loadCts) {
         m_loadCts->cancel();
         m_loadCts.reset();
@@ -1072,8 +1184,12 @@ void PlayerController::stopPlayback()
     setActualQuality(std::nullopt);
     setIsCurrentFromCache(false);
     AudioCacheManager::shared().setCurrentCachedSong(std::nullopt);
-    m_retrySongID.clear();
-    m_sameSongRetries = 0;
+    resetRecovery();
+    m_pendingAutoplay = false;
+    m_lastPlaybackPosition = 0;
+    m_sourceURL.clear();
+    m_sourceQualityHint.reset();
+    m_cacheCandidate.reset();
     setPlaybackState(makeState(PlaybackState::Kind::Idle));
     updateNowPlayingPlaybackState();
     persistState();
@@ -1185,7 +1301,8 @@ std::optional<PlayingSourceInfo> PlayerController::playingSource() const
 {
     if (!m_currentSong) return std::nullopt;
     const auto meta = AudioCacheManager::shared().meta(m_currentSong->id);
-    return playingSourceFormatter::describe(m_actualQuality, m_requestedQuality, m_isCurrentFromCache,
+    return playingSourceFormatter::describe(m_actualQuality, m_currentSong->source == SongSource::Netease
+        ? effectiveQualityFor(m_currentSong->id) : QualityLevel::Unknown, m_isCurrentFromCache,
         meta ? std::optional<QString>(meta->formatName) : std::nullopt,
         meta ? std::optional<int>(meta->bitrateKbps) : std::nullopt,
         AudioCacheManager::shared().cachingSongIDs().contains(m_currentSong->id));

@@ -7,6 +7,7 @@ struct IOSNowPlayingView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @ObservedObject private var audioCache = AudioCacheManager.shared
     @StateObject private var lyrics = LyricsSession.neteaseOnly()
     @State private var lyricRefreshID = UUID()
     @State private var showLyrics = false
@@ -121,14 +122,14 @@ struct IOSNowPlayingView: View {
                     message: appState.likesWriteError
                 )
             }
-            if let quality = player.actualQuality {
-                Text([quality.level == .unknown ? nil : quality.level.rawValue, quality.codec, quality.bitrate.map { "\($0) kbps" }, player.isCurrentFromCache ? "本地缓存" : nil].compactMap { $0 }.joined(separator: " · "))
+            if let info = player.playingSourceInfo {
+                Text(info.detail.isEmpty ? info.text : info.detail)
                     .font(.caption).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
             }
             if case .failed(_, let reason) = player.playbackState {
                 VStack(spacing: 10) {
                     Text(reason).font(.subheadline).foregroundStyle(.secondary)
-                    Button("重新播放", systemImage: "arrow.clockwise") { player.playCurrent() }.buttonStyle(.bordered)
+                    Button("重新播放", systemImage: "arrow.clockwise") { player.resume() }.buttonStyle(.bordered)
                 }.frame(maxWidth: .infinity).iosCard()
             } else if player.playbackState.isLoading || player.playbackState.isBuffering {
                 ProgressView(player.playbackState.isLoading ? "正在加载歌曲…" : "正在缓冲…").font(.caption)

@@ -11,6 +11,10 @@ public enum MusicError: LocalizedError, Sendable, Equatable {
     case rateLimited
     case songUnavailable(reason: String)
     case noPlayableURL
+    case playbackAccessDenied
+    case streamURLInvalid
+    case playbackStalled
+    case damagedAudioCache
     case apiError(code: Int, message: String)
     case helperProcessUnavailable
     case helperProcessTimeout
@@ -33,7 +37,11 @@ public enum MusicError: LocalizedError, Sendable, Equatable {
         case .networkUnavailable: return "网络不可用，请检查网络连接"
         case .rateLimited: return "请求过于频繁，请稍后再试"
         case .songUnavailable(let reason): return "歌曲不可用：\(reason)"
-        case .noPlayableURL: return "无法获取播放地址，可能没有播放权限"
+        case .noPlayableURL: return "暂时无法获取播放地址"
+        case .playbackAccessDenied: return "此账号没有该歌曲的播放权限"
+        case .streamURLInvalid: return "播放地址已失效，请重新获取"
+        case .playbackStalled: return "音频缓冲超时，请重试"
+        case .damagedAudioCache: return "本地音频缓存损坏，需要联网重新加载"
         case .apiError(let code, let message): return "接口错误 (\(code))：\(message)"
         case .helperProcessUnavailable: return "本地服务不可用，请尝试重启应用"
         case .helperProcessTimeout: return "本地服务响应超时"
@@ -59,7 +67,8 @@ public enum MusicError: LocalizedError, Sendable, Equatable {
     /// 值得自动重试的错误。用于「加载失败 → 点重试」之外的自动退避重试。
     public var isRetryable: Bool {
         switch self {
-        case .networkUnavailable, .rateLimited, .helperProcessTimeout, .helperProcessUnavailable, .requestTimeout:
+        case .networkUnavailable, .rateLimited, .helperProcessTimeout, .helperProcessUnavailable, .requestTimeout,
+             .streamURLInvalid, .playbackStalled, .damagedAudioCache:
             return true
         case .apiError(let code, _):
             // 5xx 与 429 是服务端/限流侧的暂时问题；4xx 是请求本身错了，重试没用
@@ -112,6 +121,7 @@ public enum MusicError: LocalizedError, Sendable, Equatable {
     }
 
     public static func from(_ error: Error) -> MusicError {
+        if error is CancellationError { return .cancelled }
         if let musicError = error as? MusicError { return musicError }
 
         if let urlError = error as? URLError,
