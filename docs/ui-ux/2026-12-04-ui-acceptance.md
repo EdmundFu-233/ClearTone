@@ -71,6 +71,7 @@
 | iOS/iPadOS 与 Widget 构建 | `./scripts/build-ios.sh --simulator` 通过。应用和 Widget 打包，entitlement 检查为空，唯一扩展为 Widget，后台模式仅 `audio`，包内无 Node。没有安装或执行 Simulator App。 |
 | Windows Qt 源码在 Mac 构建 | `cmake -S windows -B windows/build-dev -DCMAKE_PREFIX_PATH="$(brew --prefix qt)" -DCT_BUILD_TESTS=ON` 与 `cmake --build windows/build-dev -j8` 通过。Rust helper 以 `cargo build --locked --offline --release --manifest-path windows/helper/Cargo.toml` 单独构建通过。 |
 | Windows Qt 离屏回归 | `TMPDIR="$(realpath "$TMPDIR")" ./windows/scripts/run-tests.sh windows/build-dev` 执行 **28 个 CTest 目标，0 失败**。Qt Test 汇总为 345 项通过（含初始化与清理），14 项按平台或音频后端跳过。其中带截图的 `tst_gui_layout` 为 **17 项通过，0 失败**。最初未规范化的 `/var/folders` 临时路径使未修改的 `tst_storage_paths` 遇到 `/private/var/folders` 比较差异，规范化进程环境后通过。 |
+| Windows GitHub 回归条件 | GitHub runner 的原生桌面将 1440 宽的测试窗限制在 1028。原生用例按当前屏幕可容纳的宽度执行，离屏仍覆盖全组尺寸。CTest 为 GUI 用例保留首次运行的断言报告。 |
 | Windows Qt 启动冒烟 | `QT_QPA_PLATFORM=offscreen ./windows/build-dev/ClearTone --smoke-test 20` 配合隔离存储和本机 Rust helper，记录 helper 启动后正常停止。 |
 
 本地原始输出位于 `build/ui-acceptance/`，截图样本随本文保留。最终 `git diff --check` 通过。

@@ -8,7 +8,7 @@ options:
 
 settings:
   base:
-    MARKETING_VERSION: 27.2.0
+    MARKETING_VERSION: 27.2.1
     CURRENT_PROJECT_VERSION: 1
     # iOS App 与 Widget 扩展必须共享同一个前缀（扩展的 bundle ID 必须是
     # `<宿主 bundle ID>.<后缀>`）。deploy-ios.sh 会覆盖这个变量来复用设备上

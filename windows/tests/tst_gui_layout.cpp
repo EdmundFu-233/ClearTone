@@ -3,11 +3,13 @@
 #include <QComboBox>
 #include <QMessageBox>
 #include <QDir>
+#include <QFocusEvent>
 #include <QFontDatabase>
 #include <QLineEdit>
 #include <QMenu>
 #include <QListWidget>
 #include <QRawFont>
+#include <QScreen>
 #include <QScrollArea>
 #include <QScrollBar>
 #include <QSlider>
@@ -260,8 +262,9 @@ private slots:
         QVERIFY(edit);
         auto* assist = stack->currentWidget()->findChild<QScrollArea*>(QStringLiteral("ctSearchAssist"));
         QVERIFY(assist);
-        edit->setFocus();
         edit->setText(QStringLiteral("未提交的搜索词"));
+        QFocusEvent focus(QEvent::FocusIn, Qt::ShortcutFocusReason);
+        QCoreApplication::sendEvent(edit, &focus);
         for (auto mode : {CTThemeMode::Dark, CTThemeMode::Light, CTThemeMode::Dark}) {
             CTTheme::apply(mode);
             QTest::qWait(10);
@@ -351,7 +354,12 @@ private slots:
         auto* bar = m_window->findChild<QWidget*>(QStringLiteral("ctPlayerBar"));
         QVERIFY(edit && search && sidebar && menu && more && bar);
         edit->setText(QStringLiteral("未提交的测试草稿"));
+        const bool offscreen = QGuiApplication::platformName() == QStringLiteral("offscreen");
+        const int frameWidth = m_window->frameGeometry().width() - m_window->width();
+        const int screenWidth = m_window->screen()->availableGeometry().width() - frameWidth;
         for (auto width : {1440, 1200, 900, 720, 640, 500}) {
+            // Native window managers can clamp a window to the size of the test desktop.
+            if (!offscreen && width > screenWidth) continue;
             m_window->resize(width, 560);
             QTest::qWait(15);
             QCOMPARE(m_window->width(), width);
