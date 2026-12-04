@@ -27,12 +27,14 @@ inline void drawSmoothText(QPainter* painter, const QRect& bounds, const QString
     const QSize pixelSize(qMax(1, qRound(bounds.width() * totalScale)),
         qMax(1, qRound(bounds.height() * totalScale)));
 
-    const QString cacheKey = QStringLiteral("%1|%2x%3|%4|%5|%6|%7")
+    const qreal dpi = painter->device() ? painter->device()->logicalDpiY() : 96.0;
+    const QString cacheKey = QStringLiteral("%1|%2x%3|%4x%5|%6|%7|%8|%9")
                                  .arg(text)
-                                 .arg(pixelSize.width())
-                                 .arg(pixelSize.height())
-                                 .arg(font.pixelSize() > 0 ? font.pixelSize() : qRound(font.pointSizeF() * 10))
-                                 .arg(static_cast<int>(font.weight()))
+                                 .arg(bounds.width())
+                                 .arg(bounds.height())
+                                 .arg(dpr)
+                                 .arg(dpi)
+                                 .arg(font.key())
                                  .arg(color.rgba())
                                  .arg(static_cast<int>(alignment));
 
@@ -47,7 +49,7 @@ inline void drawSmoothText(QPainter* painter, const QRect& bounds, const QString
         if (font.pixelSize() > 0) {
             scaledFont.setPixelSize(font.pixelSize() * scale);
         } else {
-            scaledFont.setPointSizeF(qMax(9.0, font.pointSizeF()) * scale);
+            scaledFont.setPixelSize(qMax(1, qRound(font.pointSizeF() * dpi / 72.0 * scale)));
         }
         scaledFont.setStyleStrategy(QFont::PreferAntialias);
         scaledFont.setHintingPreference(QFont::PreferNoHinting);

@@ -35,7 +35,7 @@ struct MyMusicView: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack {
-                CTPageHeader(title: "我的音乐", subtitle: "收藏的旋律，都在这里。", icon: "music.note.list")
+                CTPageHeader(title: "我的音乐", subtitle: "", icon: "music.note.list")
                 Spacer()
                 if tab == .playlists && appState.canPerformWrite {
                     Button {
@@ -108,28 +108,19 @@ struct MyMusicView: View {
 
     // MARK: - 我喜欢的音乐
 
-    @ViewBuilder
-    private var songsSection: some View {
-        if appState.likedSongs.isEmpty {
-            EmptyStateView(icon: "heart", title: "喜欢的音乐", message: "还没有喜欢的歌曲")
-        } else {
-            List(appState.likedSongs) { song in
-                SongRowView(song: song) {
-                    let songs = appState.likedSongs
-                    player.play(songs: songs, startAt: songs.firstIndex(of: song) ?? 0)
-                }
-            }
-            .listStyle(.plain)
-            .scrollContentBackground(.hidden)
-        }
-    }
+    private var songsSection: some View { LikedSongsContent() }
 
     // MARK: - 我的歌单
 
     @ViewBuilder
     private var playlistsSection: some View {
+        if let error = appState.userPlaylistsLoadError {
+            LibraryLoadError(message: error) { await appState.loadUserPlaylists() }
+        }
         if appState.isLoadingUserPlaylists && appState.userPlaylists.isEmpty {
             ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else if appState.userPlaylists.isEmpty && appState.userPlaylistsLoadError != nil {
+            Spacer()
         } else if appState.userPlaylists.isEmpty {
             VStack(spacing: CTSpacing.lg) {
                 EmptyStateView(icon: "music.note.list", title: "我的歌单", message: "还没有创建歌单")

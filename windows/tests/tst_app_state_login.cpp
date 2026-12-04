@@ -50,6 +50,7 @@ void resetUserState()
     PersistenceStore::shared().clearCachedAccount();
     PersistenceStore::shared().clearCachedLikedSongs();
     PersistenceStore::shared().clearCachedUserPlaylists();
+    PersistenceStore::shared().removeSetting(QStringLiteral("cachedLibraryOwner"));
 }
 
 bool containsPlaylist(const QList<Playlist>& playlists, const QString& id)
@@ -70,6 +71,7 @@ private slots:
     void cleanup() { resetUserState(); }
 
     void testDidLoginLoadsLibraryData();
+    void testRefreshFailureKeepsOnlyCurrentAccountData();
     void testRestoreLoginStateLoadsLibraryData();
     void testRestoreWithoutAccountLoadsNothing();
     void testNotLoggedInDoesNotFetchLibrary();
@@ -108,6 +110,45 @@ void AppStateLoginTests::testDidLoginLoadsLibraryData()
     QCOMPARE(playlistCalls, 1);
     QVERIFY(state.isLiked(QStringLiteral("s1")));
     QVERIFY(containsPlaylist(state.userPlaylists(), QStringLiteral("p1")));
+}
+
+void AppStateLoginTests::testRefreshFailureKeepsOnlyCurrentAccountData()
+{
+    StubMusicProvider provider;
+    bool offline = false;
+    provider.likedSongIDsHandler = [&offline](CancellationToken) -> Task<QStringList> {
+        if (offline) throw MusicException::networkUnavailable();
+        co_return QStringList{QStringLiteral("a-song")};
+    };
+    provider.likedSongsHandler = [](CancellationToken) -> Task<QList<Song>> {
+        co_return QList<Song>{makeSong(QStringLiteral("a-song"))};
+    };
+    provider.userPlaylistsHandler = [&offline](CancellationToken) -> Task<QList<Playlist>> {
+        if (offline) throw MusicException::networkUnavailable();
+        co_return QList<Playlist>{makePlaylist(QStringLiteral("a-playlist"))};
+    };
+
+    AppState state(&provider);
+    const auto first = makeAccount();
+    syncWait(state.didLogin(first));
+    const auto originalKey = state.dataContextKey();
+    state.applyAccount(first);
+    QCOMPARE(state.dataContextKey(), originalKey);
+    offline = true;
+    syncWait(state.loadLikedSongs(true));
+    syncWait(state.loadUserPlaylists());
+    QCOMPARE(state.likedSongs().size(), 1);
+    QCOMPARE(state.userPlaylists().size(), 1);
+    QVERIFY(!state.likedSongsLoadError().isEmpty());
+    QVERIFY(!state.userPlaylistsLoadError().isEmpty());
+
+    auto second = first;
+    second.userID = QStringLiteral("second-account");
+    syncWait(state.didLogin(second));
+    QVERIFY(state.likedSongs().isEmpty());
+    QVERIFY(state.userPlaylists().isEmpty());
+    QVERIFY(!state.likedSongsLoadError().isEmpty());
+    QVERIFY(!state.userPlaylistsLoadError().isEmpty());
 }
 
 void AppStateLoginTests::testRestoreLoginStateLoadsLibraryData()

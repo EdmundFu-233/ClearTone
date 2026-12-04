@@ -5,6 +5,10 @@ struct QueuePanelView: View {
     @EnvironmentObject var player: PlayerController
     @EnvironmentObject var appState: AppState
     @Environment(\.colorScheme) var colorScheme
+    let width: CGFloat
+    @FocusState private var closeFocused: Bool
+    @State private var selectedID: QueueItem.ID?
+    @State private var confirmingClear = false
     /// 拖放悬停态：拖到位必须给反馈，否则用户不知道能不能放
     @State private var isDropTargeted = false
 
@@ -12,26 +16,27 @@ struct QueuePanelView: View {
         VStack(spacing: 0) {
             // 标题栏
             HStack {
-                Text(L10n.Common.queue)
-                    .font(CTTypography.sectionTitle)
-                    .foregroundStyle(CTColors.textPrimary(for: colorScheme))
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(L10n.Common.queue)
+                        .font(CTTypography.sectionTitle)
+                        .accessibilityAddTraits(.isHeader)
+                    Text("\(player.queue.count) 首")
+                        .font(CTTypography.caption)
+                        .foregroundStyle(.secondary)
+                }
                 Spacer()
-                Text("\(player.queue.count) 首")
-                    .font(CTTypography.caption)
-                    .foregroundStyle(CTColors.textSecondary(for: colorScheme))
-                Button(action: { player.clearQueue() }) {
-                    Image(systemName: "trash")
-                        .foregroundStyle(CTColors.textSecondary(for: colorScheme))
+                Button("清空…") { confirmingClear = true }
+                    .accessibilityLabel("清空队列")
+                    .disabled(player.queue.isEmpty)
+                Button {
+                    appState.showQueue = false
+                } label: {
+                    Image(systemName: "xmark").frame(width: 24, height: 24)
                 }
-                .buttonStyle(.plain)
-                .help("清空队列")
-                Button(action: { appState.showQueue = false }) {
-                    Image(systemName: "xmark")
-                        .foregroundStyle(CTColors.textSecondary(for: colorScheme))
-                }
-                .buttonStyle(.plain)
-                .help(L10n.Common.close)
-                .accessibilityLabel(L10n.Common.close)
+                .buttonStyle(.borderless)
+                .help("关闭队列")
+                .accessibilityLabel("关闭队列")
+                .focused($closeFocused)
             }
             .padding(CTSpacing.lg)
 
@@ -41,7 +46,7 @@ struct QueuePanelView: View {
             if player.queue.isEmpty {
                 EmptyStateView(icon: "list.bullet", title: "队列为空", message: "添加歌曲开始播放")
             } else {
-                List {
+                List(selection: $selectedID) {
                     ForEach(player.queue.items) { item in
                         QueueItemRow(
                             item: item,
@@ -49,6 +54,7 @@ struct QueuePanelView: View {
                             onPlay: { player.jumpTo(itemID: item.id) },
                             onRemove: { player.removeFromQueue(itemID: item.id) }
                         )
+                        .tag(item.id)
                     }
                     .onMove { from, to in
                         // 走 controller 统一入口：保持 currentItem 稳定 + 持久化
@@ -56,9 +62,36 @@ struct QueuePanelView: View {
                     }
                 }
                 .listStyle(.plain)
+                .onKeyPress(.return) {
+                    guard let selected = selectedPlayableItem else { return .ignored }
+                    player.jumpTo(itemID: selected.id)
+                    return .handled
+                }
+                .onDeleteCommand {
+                    guard let selectedID else { return }
+                    player.removeFromQueue(itemID: selectedID)
+                }
             }
         }
-        .frame(width: 320)
+        .frame(width: width)
+        .onAppear {
+            selectedID = player.queue.currentItem?.id
+            closeFocused = true
+        }
+        .onExitCommand {
+            if confirmingClear { confirmingClear = false }
+            else { appState.showQueue = false }
+        }
+        .alert("清空播放队列？", isPresented: $confirmingClear) {
+            Button("取消", role: .cancel) {}
+                .keyboardShortcut(.defaultAction)
+            Button("清空队列", role: .destructive) {
+                guard !player.queue.isEmpty else { return }
+                player.clearQueue()
+            }
+        } message: {
+            Text("将移除队列中的 \(player.queue.count) 首歌曲，并停止播放。")
+        }
         .background(CTColors.panel(for: colorScheme))
         // 拖到位时整块高亮 + 描边，让「松手就入队」这件事有预期
         .overlay {
@@ -74,7 +107,10 @@ struct QueuePanelView: View {
             player.appendToQueue(resolved)
             return true
         } isTargeted: { isDropTargeted = $0 }
-        .help("把歌曲拖到这里可加入队列末尾")
+    }
+
+    private var selectedPlayableItem: QueueItem? {
+        player.queue.items.first { $0.id == selectedID && $0.song.isPlayable }
     }
 }
 
@@ -84,7 +120,6 @@ struct QueueItemRow: View {
     let onPlay: () -> Void
     let onRemove: () -> Void
     @Environment(\.colorScheme) var colorScheme
-    @State private var isHovering = false
 
     var body: some View {
         HStack(spacing: CTSpacing.sm) {
@@ -94,6 +129,7 @@ struct QueueItemRow: View {
                     .font(.caption)
                     .foregroundStyle(CTColors.accent(for: colorScheme))
                     .frame(width: 16)
+                    .accessibilityLabel("当前曲目")
             } else {
                 Spacer().frame(width: 16)
             }
@@ -112,20 +148,23 @@ struct QueueItemRow: View {
 
             Spacer()
 
-            if isHovering {
-                Button(action: onRemove) {
-                    Image(systemName: "xmark.circle.fill")
-                        .foregroundStyle(CTColors.textSecondary(for: colorScheme))
-                }
-                .buttonStyle(.plain)
-                .help("从队列移除")
-                .accessibilityLabel("从队列移除：\(item.song.title)")
+            Button(action: onRemove) {
+                Image(systemName: "xmark.circle")
+                    .foregroundStyle(CTColors.textSecondary(for: colorScheme))
+                    .frame(width: 24, height: 24)
             }
+            .buttonStyle(.borderless)
+            .help("从队列移除")
+            .accessibilityLabel("从队列移除：\(item.song.title)")
+
         }
         .padding(.vertical, CTSpacing.xs)
         .contentShape(Rectangle())
         // 双击播放，与其它歌曲列表一致（单击留给右键菜单与选中）
-        .onTapGesture(count: 2) { onPlay() }
-        .onHover { isHovering = $0 }
+        .onTapGesture(count: 2) { if item.song.isPlayable { onPlay() } }
+        .contextMenu {
+            Button("播放", action: onPlay).disabled(!item.song.isPlayable)
+            Button("从队列移除", action: onRemove)
+        }
     }
 }

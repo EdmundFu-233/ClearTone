@@ -7,8 +7,15 @@
 #include <QWidget>
 #include <QListWidget>
 #include <QPushButton>
+#include <QSettings>
 #include <optional>
 #include <QStyleHints>
+#if QT_VERSION >= QT_VERSION_CHECK(6, 10, 0)
+#include <QAccessibilityHints>
+#endif
+#ifdef Q_OS_WIN
+#include <windows.h>
+#endif
 
 #include <cmath>
 
@@ -17,6 +24,35 @@ namespace ct {
 namespace {
 std::optional<bool> themeDark;
 CTThemeMode themeMode = CTThemeMode::System;
+bool systemContrast = false;
+
+#ifdef Q_OS_WIN
+QColor systemColor(int role)
+{
+    const COLORREF color = GetSysColor(role);
+    return QColor(GetRValue(color), GetGValue(color), GetBValue(color));
+}
+#endif
+
+bool systemHighContrast()
+{
+#ifdef Q_OS_WIN
+    HIGHCONTRASTW settings{};
+    settings.cbSize = sizeof(settings);
+    return SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof(settings), &settings, 0)
+        && (settings.dwFlags & HCF_HIGHCONTRASTON);
+#else
+    return false;
+#endif
+}
+
+QList<QColor> themeColors()
+{
+    return {CTColors::background(), CTColors::panel(), CTColors::overlay(), CTColors::textPrimary(),
+        CTColors::textSecondary(), CTColors::accent(), CTColors::border(), CTColors::accentSoft(),
+        CTColors::selectedText(), CTColors::onAccent(), CTColors::focus(), CTColors::immersiveText(),
+        CTColors::immersiveSecondary(), CTColors::ImmersiveBase};
+}
 
 QString applicationStyle()
 {
@@ -35,11 +71,11 @@ QString applicationStyle()
         QPushButton:disabled { color: %7; }
         QLineEdit, QComboBox, QDoubleSpinBox, QTextEdit, QPlainTextEdit {
             background: %2; color: %1; border: 1px solid %3; border-radius: 8px; padding: 8px 10px;
-            selection-background-color: %4;
+            selection-background-color: palette(highlight); selection-color: palette(highlighted-text);
         }
         QLineEdit:focus, QComboBox:focus, QDoubleSpinBox:focus, QTextEdit:focus { border-color: %4; }
         QComboBox { padding-right: 28px; min-height: 22px; }
-        QComboBox QAbstractItemView { background: %2; color: %1; selection-background-color: %6; selection-color: %1; padding: 4px; }
+        QComboBox QAbstractItemView { background: %2; color: %1; selection-background-color: palette(highlight); selection-color: palette(highlighted-text); padding: 4px; }
         QCheckBox { spacing: 10px; min-height: 28px; }
         QScrollArea { border: none; background: transparent; }
         QScrollBar:vertical { background: transparent; width: 10px; margin: 2px; }
@@ -53,16 +89,16 @@ QString applicationStyle()
         QProgressBar::chunk { background: %4; border-radius: 3px; }
         QMenu { background: %2; color: %1; border: 1px solid %3; border-radius: 8px; padding: 6px; }
         QMenu::item { padding: 8px 24px; border-radius: 5px; }
-        QMenu::item:selected { background: %6; }
+        QMenu::item:selected { background: palette(highlight); color: palette(highlighted-text); }
         QMenu::separator { height: 1px; background: %3; margin: 4px 8px; }
         QFrame#ctStatusPanel, QFrame#ctErrorPanel { background: %2; border: 1px solid %3; border-radius: 12px; }
         QFrame#ctCardButton { background: transparent; border: 1px solid transparent; border-radius: 12px; }
-        QFrame#ctCardButton:hover, QFrame#ctCardButton:focus, QFrame#ctCardButton[highlighted="true"] {
-            background: %2; border-color: %3;
-        }
+        QFrame#ctCardButton:hover { background: %2; border-color: %3; }
+        QFrame#ctCardButton[highlighted="true"] { background: %6; border-color: %4; }
+        QFrame#ctCardButton:focus { border: 2px solid %9; }
     )").arg(CTColors::textPrimary().name(), CTColors::panel().name(), CTColors::border().name(),
-        CTColors::accent().name(), CTColors::accent().darker(110).name(), CTColors::overlay().name(),
-        CTColors::textSecondary().name(), CTColors::isDark() ? QStringLiteral("#171b24") : QStringLiteral("#ffffff"));
+        CTColors::accent().name(), (CTColors::highContrast() ? CTColors::accent() : CTColors::accent().darker(110)).name(), CTColors::overlay().name(),
+        CTColors::textSecondary().name(), CTColors::onAccent().name(), CTColors::focus().name());
 }
 }
 
@@ -74,6 +110,10 @@ void CTTheme::apply(CTThemeMode mode)
         QObject::connect(QGuiApplication::styleHints(), &QStyleHints::colorSchemeChanged, qApp, [] {
             if (themeMode == CTThemeMode::System) CTTheme::apply(CTThemeMode::System);
         });
+#if QT_VERSION >= QT_VERSION_CHECK(6, 10, 0)
+        QObject::connect(QGuiApplication::styleHints()->accessibility(),
+            &QAccessibilityHints::contrastPreferenceChanged, qApp, [] { CTTheme::refreshSystemPreferences(); });
+#endif
         QFont font = QApplication::font();
 #ifdef Q_OS_WIN
         // Windows 11 的界面字体：Segoe UI Variable（拉丁）+ 微软雅黑 UI（中文），
@@ -89,20 +129,34 @@ void CTTheme::apply(CTThemeMode mode)
             QStringLiteral("lucide"),
         });
 #endif
-        font.setPixelSize(13);
         font.setStyleStrategy(QFont::PreferAntialias);
         font.setHintingPreference(QFont::PreferVerticalHinting);
         QApplication::setFont(font);
         return true;
     }();
     Q_UNUSED(connected);
-    const QList<QColor> before = {CTColors::background(), CTColors::panel(), CTColors::overlay(),
-        CTColors::textPrimary(), CTColors::textSecondary(), CTColors::accent(), CTColors::border(), CTColors::accentSoft()};
+#ifdef Q_OS_WIN
+    static int previousScale = 0;
+    const QSettings accessibility(QStringLiteral("HKEY_CURRENT_USER\\Software\\Microsoft\\Accessibility"),
+        QSettings::NativeFormat);
+    const int textScale = qBound(100, accessibility.value(QStringLiteral("TextScaleFactor"), 100).toInt(), 225);
+    if (previousScale != textScale) {
+        static const QFont base = QApplication::font();
+        QFont font = base;
+        if (font.pointSizeF() > 0) font.setPointSizeF(font.pointSizeF() * textScale / 100);
+        else font.setPixelSize(qMax(1, qRound(font.pixelSize() * textScale / 100.0)));
+        previousScale = textScale;
+        QApplication::setFont(font);
+    }
+#endif
+    static QList<QColor> appliedColors;
+    const auto before = appliedColors.isEmpty() ? themeColors() : appliedColors;
     themeMode = mode;
+    systemContrast = systemHighContrast();
     themeDark = mode == CTThemeMode::Dark || (mode == CTThemeMode::System
         && QGuiApplication::styleHints()->colorScheme() == Qt::ColorScheme::Dark);
-    const QList<QColor> after = {CTColors::background(), CTColors::panel(), CTColors::overlay(),
-        CTColors::textPrimary(), CTColors::textSecondary(), CTColors::accent(), CTColors::border(), CTColors::accentSoft()};
+    const auto after = themeColors();
+    appliedColors = after;
     QPalette palette;
     palette.setColor(QPalette::Window, CTColors::background());
     palette.setColor(QPalette::Base, CTColors::panel());
@@ -111,25 +165,29 @@ void CTTheme::apply(CTThemeMode mode)
     palette.setColor(QPalette::Text, CTColors::textPrimary());
     palette.setColor(QPalette::Button, CTColors::panel());
     palette.setColor(QPalette::ButtonText, CTColors::textPrimary());
-    palette.setColor(QPalette::Highlight, CTColors::accent());
-    palette.setColor(QPalette::HighlightedText, CTColors::isDark() ? CTColors::DarkBackground : Qt::white);
+    palette.setColor(QPalette::Highlight, CTColors::accentSoft());
+    palette.setColor(QPalette::Link, CTColors::accent());
+    palette.setColor(QPalette::BrightText, CTColors::onAccent());
+    palette.setColor(QPalette::HighlightedText, CTColors::selectedText());
     palette.setColor(QPalette::PlaceholderText, CTColors::textSecondary());
     palette.setColor(QPalette::Disabled, QPalette::Text, CTColors::textSecondary());
     palette.setColor(QPalette::Disabled, QPalette::ButtonText, CTColors::textSecondary());
     QApplication::setPalette(palette);
     if (before != after) {
         for (QWidget* widget : QApplication::allWidgets()) {
-            bool immersive = false;
-            for (QWidget* ancestor = widget; ancestor; ancestor = ancestor->parentWidget()) {
-                if (ancestor->property("ctImmersive").toBool()) { immersive = true; break; }
+            const QString current = widget->styleSheet();
+            QString tokens = widget->property("ctThemeStyleTokens").toString();
+            if (current != widget->property("ctThemeResolvedStyle").toString()) {
+                tokens = current;
+                for (int i = 0; i < before.size(); ++i)
+                    tokens.replace(before[i].name(), QStringLiteral("@ct%1@").arg(i), Qt::CaseInsensitive);
+                widget->setProperty("ctThemeStyleTokens", tokens);
             }
-            if (immersive) continue;
-            QString style = widget->styleSheet();
-            for (int i = 0; i < before.size(); ++i)
-                style.replace(before[i].name(), QStringLiteral("@ct%1@").arg(i), Qt::CaseInsensitive);
+            QString style = tokens;
             for (int i = 0; i < after.size(); ++i)
                 style.replace(QStringLiteral("@ct%1@").arg(i), after[i].name());
-            if (style != widget->styleSheet()) widget->setStyleSheet(style);
+            if (style != current) widget->setStyleSheet(style);
+            widget->setProperty("ctThemeResolvedStyle", style);
             widget->update();
         }
     }
@@ -149,12 +207,17 @@ void CTTheme::apply(CTThemeMode mode)
     }
 }
 
+void CTTheme::refreshSystemPreferences()
+{
+    apply(themeMode);
+}
+
 QIcon CTTheme::icon(const QString& glyph, const QColor& color)
 {
     static QHash<QString, QIcon> iconCache;
     const QString cacheKey = QStringLiteral("%1|%2|%3|%4")
                                  .arg(glyph, color.isValid() ? color.name() : QString(),
-                                     CTColors::accent().name(), CTColors::textSecondary().name());
+                                     CTColors::selectedText().name(), CTColors::textSecondary().name());
     if (const auto found = iconCache.constFind(cacheKey); found != iconCache.constEnd()) {
         return *found;
     }
@@ -172,7 +235,7 @@ QIcon CTTheme::icon(const QString& glyph, const QColor& color)
             painter.setRenderHint(QPainter::Antialiasing);
             painter.setRenderHint(QPainter::TextAntialiasing);
             painter.setFont(font);
-            painter.setPen(mode == QIcon::Selected ? CTColors::accent()
+            painter.setPen(mode == QIcon::Selected ? CTColors::selectedText()
                 : mode == QIcon::Disabled ? CTColors::textSecondary()
                 : color.isValid() ? color : CTColors::textSecondary());
             painter.drawText(QRect(0, 0, 24, 24), Qt::AlignCenter, glyph);
@@ -210,15 +273,85 @@ bool CTColors::isDark()
     return false;
 }
 
-QColor CTColors::background() { return isDark() ? DarkBackground : LightBackground; }
-QColor CTColors::panel() { return isDark() ? DarkPanel : LightPanel; }
-QColor CTColors::overlay() { return isDark() ? DarkOverlay : LightOverlay; }
-QColor CTColors::textPrimary() { return isDark() ? DarkTextPrimary : LightTextPrimary; }
-QColor CTColors::textSecondary() { return isDark() ? DarkTextSecondary : LightTextSecondary; }
-QColor CTColors::accent() { return isDark() ? DarkAccent : LightAccent; }
+bool CTColors::highContrast() { return systemContrast; }
 
-QColor CTColors::border() { return isDark() ? QColor("#343E4F") : QColor("#DCE1E9"); }
-QColor CTColors::accentSoft() { return isDark() ? QColor("#3B2B30") : QColor("#FBECE8"); }
+QColor CTColors::background()
+{
+#ifdef Q_OS_WIN
+    if (highContrast()) return systemColor(COLOR_WINDOW);
+#endif
+    return isDark() ? DarkBackground : LightBackground;
+}
+
+QColor CTColors::panel()
+{
+#ifdef Q_OS_WIN
+    if (highContrast()) return systemColor(COLOR_WINDOW);
+#endif
+    return isDark() ? DarkPanel : LightPanel;
+}
+
+QColor CTColors::overlay()
+{
+#ifdef Q_OS_WIN
+    if (highContrast()) return systemColor(COLOR_WINDOW);
+#endif
+    return isDark() ? DarkOverlay : LightOverlay;
+}
+
+QColor CTColors::textPrimary()
+{
+#ifdef Q_OS_WIN
+    if (highContrast()) return systemColor(COLOR_WINDOWTEXT);
+#endif
+    return isDark() ? DarkTextPrimary : LightTextPrimary;
+}
+
+QColor CTColors::textSecondary()
+{
+    if (highContrast()) return textPrimary();
+    return isDark() ? DarkTextSecondary : LightTextSecondary;
+}
+
+QColor CTColors::accent()
+{
+#ifdef Q_OS_WIN
+    if (highContrast()) return systemColor(COLOR_WINDOWTEXT);
+#endif
+    return isDark() ? DarkAccent : LightAccent;
+}
+
+QColor CTColors::border()
+{
+    if (highContrast()) return textPrimary();
+    return isDark() ? QColor("#343E4F") : QColor("#DCE1E9");
+}
+
+QColor CTColors::accentSoft()
+{
+#ifdef Q_OS_WIN
+    if (highContrast()) return systemColor(COLOR_HIGHLIGHT);
+#endif
+    return isDark() ? QColor("#3B2B30") : QColor("#FBECE8");
+}
+
+QColor CTColors::selectedText()
+{
+#ifdef Q_OS_WIN
+    if (highContrast()) return systemColor(COLOR_HIGHLIGHTTEXT);
+#endif
+    return accent();
+}
+
+QColor CTColors::onAccent()
+{
+    if (highContrast()) return background();
+    return isDark() ? DarkBackground : Qt::white;
+}
+
+QColor CTColors::focus() { return textPrimary(); }
+QColor CTColors::immersiveText() { return highContrast() ? textPrimary() : DarkTextPrimary; }
+QColor CTColors::immersiveSecondary() { return highContrast() ? textSecondary() : DarkTextSecondary; }
 
 QString CTFormatting::time(double seconds)
 {

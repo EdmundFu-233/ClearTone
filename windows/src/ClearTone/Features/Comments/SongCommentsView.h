@@ -39,6 +39,7 @@ private:
     Task<void> loadCommentsAsync(Song song, CommentSort sort, quint64 token);
     Task<void> changeSortAsync(CommentSort sort, quint64 token);
     Task<void> loadMoreAsync();
+    Task<void> retryCommentsAsync();
     Task<void> toggleLikeAsync(Comment comment);
 
     QWidget* buildHeader();

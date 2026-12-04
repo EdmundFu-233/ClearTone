@@ -5,8 +5,10 @@
 #include "DesignSystem/CoverImageLoader.h"
 #include "DesignSystem/L10n.h"
 #include "DesignSystem/SmoothText.h"
+#include "DesignSystem/SmoothNavigationDelegate.h"
 #include "Playback/PlayerController.h"
 
+#include <QAccessibleWidget>
 #include <QApplication>
 #include <QHideEvent>
 #include <QKeyEvent>
@@ -90,6 +92,7 @@ void ElidedLabel::setFullText(const QString& text)
 {
     m_fullText = text;
     setToolTip(text);
+    setAccessibleName(text);
     updateElided();
     updateGeometry();
 }
@@ -131,15 +134,24 @@ void ElidedLabel::updateElided()
     QLabel::setText(fontMetrics().elidedText(m_fullText, Qt::ElideRight, available));
 }
 
+static void applyTitleFont(QLabel* label, double size, bool bold)
+{
+    QFont font = QApplication::font();
+    const double base = font.pointSizeF();
+    if (base > 0) font.setPointSizeF(base * size / 14.0);
+    else font.setPixelSize(qMax(1, qRound(font.pixelSize() * size / 14.0)));
+    if (bold) font.setWeight(QFont::DemiBold);
+    label->setFont(font);
+    label->setStyleSheet(QStringLiteral("color: palette(window-text);"));
+}
+
 QLabel* titleLabel(const QString& text, double size, bool bold)
 {
     auto* label = new QLabel(text);
     label->setTextFormat(Qt::PlainText);
-    QString style = QStringLiteral("color: %1; font-size: %2px;")
-                        .arg(CTColors::textPrimary().name())
-                        .arg(size);
-    if (bold) style += QStringLiteral("font-weight: 600;");
-    label->setStyleSheet(style);
+    label->setWordWrap(true);
+    label->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Preferred);
+    applyTitleFont(label, size, bold);
     return label;
 }
 
@@ -154,11 +166,7 @@ QLabel* secondaryLabel(const QString& text)
 ElidedLabel* titleElidedLabel(const QString& text, double size, bool bold)
 {
     auto* label = new ElidedLabel(text);
-    QString style = QStringLiteral("color: %1; font-size: %2px;")
-                        .arg(CTColors::textPrimary().name())
-                        .arg(size);
-    if (bold) style += QStringLiteral("font-weight: 600;");
-    label->setStyleSheet(style);
+    applyTitleFont(label, size, bold);
     return label;
 }
 
@@ -291,12 +299,60 @@ QScrollArea* scrollWrapper(QWidget* content)
     return area;
 }
 
-CardButton::CardButton(QWidget* parent)
-    : QFrame(parent)
+namespace {
+
+class AccessibleCard final : public QAccessibleWidget {
+public:
+    explicit AccessibleCard(CardButton* card) : QAccessibleWidget(card, QAccessible::Button) {}
+
+    QString text(QAccessible::Text type) const override
+    {
+        const QString existing = QAccessibleWidget::text(type);
+        if (!existing.isEmpty() || type != QAccessible::Name) return existing;
+        // Legacy cards that contain a label still get a readable button name.
+        for (auto* label : widget()->findChildren<QLabel*>()) {
+            if (!label->accessibleName().isEmpty()) return label->accessibleName();
+            if (!label->text().isEmpty()) return label->text();
+        }
+        return existing;
+    }
+
+    QStringList actionNames() const override
+    {
+        auto actions = QAccessibleWidget::actionNames();
+        if (widget()->isEnabled()) actions.prepend(QAccessibleActionInterface::pressAction());
+        return actions;
+    }
+
+    void doAction(const QString& action) override
+    {
+        if (action == QAccessibleActionInterface::pressAction())
+            static_cast<CardButton*>(widget())->activate();
+        else
+            QAccessibleWidget::doAction(action);
+    }
+};
+
+QAccessibleInterface* cardAccessibilityFactory(const QString&, QObject* object)
 {
+    if (auto* card = qobject_cast<CardButton*>(object)) return new AccessibleCard(card);
+    return nullptr;
+}
+
+} // namespace
+
+CardButton::CardButton(QWidget* parent) : QFrame(parent)
+{
+    static const bool installed = [] { QAccessible::installFactory(cardAccessibilityFactory); return true; }();
+    Q_UNUSED(installed);
     setObjectName(QStringLiteral("ctCardButton"));
     setCursor(Qt::PointingHandCursor);
     setFocusPolicy(Qt::StrongFocus);
+}
+
+void CardButton::activate()
+{
+    if (isEnabled() && onClicked) onClicked();
 }
 
 void CardButton::setHighlighted(bool highlighted)
@@ -309,9 +365,9 @@ void CardButton::setHighlighted(bool highlighted)
 
 void CardButton::keyPressEvent(QKeyEvent* event)
 {
-    if (event->key() == Qt::Key_Return || event->key() == Qt::Key_Space) {
-        if (onClicked) onClicked();
+    if (event->key() == Qt::Key_Return || event->key() == Qt::Key_Enter || event->key() == Qt::Key_Space) {
         event->accept();
+        if (!event->isAutoRepeat()) activate();
         return;
     }
     QFrame::keyPressEvent(event);
@@ -320,13 +376,38 @@ void CardButton::keyPressEvent(QKeyEvent* event)
 void CardButton::mouseReleaseEvent(QMouseEvent* event)
 {
     if (event->button() == Qt::LeftButton && rect().contains(event->position().toPoint())) {
-        if (onClicked) onClicked();
+        event->accept();
+        activate();
+        return;
     }
     QFrame::mouseReleaseEvent(event);
 }
 
-void CardButton::enterEvent(QEnterEvent* event) { QFrame::enterEvent(event); }
-void CardButton::leaveEvent(QEvent* event) { QFrame::leaveEvent(event); }
+ActionListWidget::ActionListWidget(QWidget* parent) : QListWidget(parent)
+{
+    setMouseTracking(true);
+    connect(this, &QListWidget::itemDoubleClicked, this, &ActionListWidget::rowInvoked);
+}
+
+void ActionListWidget::keyPressEvent(QKeyEvent* event)
+{
+    auto* row = currentItem();
+    if (row && (event->key() == Qt::Key_Return || event->key() == Qt::Key_Enter)) {
+        event->accept();
+        if (!event->isAutoRepeat() && row->flags().testFlag(Qt::ItemIsEnabled)) emit rowInvoked(row);
+        return;
+    }
+    if (row && (event->key() == Qt::Key_Menu
+            || (event->key() == Qt::Key_F10 && event->modifiers() == Qt::ShiftModifier))) {
+        event->accept();
+        if (!event->isAutoRepeat()) {
+            scrollToItem(row);
+            emit customContextMenuRequested(visualItemRect(row).center());
+        }
+        return;
+    }
+    QListWidget::keyPressEvent(event);
+}
 
 namespace {
 
@@ -354,9 +435,7 @@ QWidget* makeCard(const QString& coverURL, double coverSize, double radius, cons
 
     auto* titleLabel = new ElidedLabel(title, card);
     titleLabel->setAlignment(Qt::AlignLeft);
-    titleLabel->setStyleSheet(QStringLiteral("color: %1; font-size: %2px; font-weight: 600;")
-                                  .arg(CTColors::textPrimary().name())
-                                  .arg(CTTypography::Body));
+    titleLabel->setStyleSheet(QStringLiteral("color: palette(window-text); font-weight: 600;"));
     layout->addWidget(titleLabel);
 
     auto* subtitleLabel = new ElidedLabel(subtitle, card);
@@ -429,7 +508,7 @@ public:
 
         const QRect rowRect = option.rect;
         if (!modelIndex.data(Qt::UserRole).isValid()) {
-            painter->setPen(CTColors::textSecondary());
+            painter->setPen(ui::rowTextColor(option, CTColors::textSecondary()));
             painter->setFont(option.font);
             painter->drawText(rowRect, Qt::AlignCenter, m_view->emptyText());
             painter->restore();
@@ -444,23 +523,18 @@ public:
         }
         const Song& song = songs.at(index);
 
-        if (option.state.testFlag(QStyle::State_Selected)
-            || option.state.testFlag(QStyle::State_MouseOver)) {
-            QPainterPath bgPath;
-            bgPath.addRoundedRect(rowRect.adjusted(0, 1, 0, -1), 8, 8);
-            painter->fillPath(bgPath, CTColors::overlay());
-        }
+        ui::paintListRow(painter, option);
 
         const QRect inner = rowRect.adjusted(8, 8, -16, -8);
         int left = inner.left();
 
         const auto currentSong = PlayerController::shared().currentSong();
-        const bool playing = currentSong.has_value() && currentSong->id == song.id;
+        const bool playing = currentSong && currentSong->id == song.id && currentSong->source == song.source;
 
         const QRect indexRect(left, inner.top(), 30, inner.height());
         left += 30 + 8;
         if (playing || m_view->showIndex()) {
-            painter->setPen(playing ? CTColors::accent() : CTColors::textSecondary());
+            painter->setPen(ui::rowTextColor(option, playing ? CTColors::accent() : CTColors::textSecondary()));
             painter->setFont(option.font);
             painter->drawText(indexRect, Qt::AlignCenter,
                 playing ? QStringLiteral("▶") : QString::number(index + 1));
@@ -490,7 +564,7 @@ public:
                     QSizeF(target.width() / scale, target.height() / scale));
                 painter->drawPixmap(coverRect, pixmap, sourceRect);
             } else {
-                painter->setPen(CTColors::textSecondary());
+                painter->setPen(ui::rowTextColor(option, CTColors::textSecondary()));
                 QFont iconFont = option.font;
                 iconFont.setPointSizeF(10.5);
                 painter->setFont(iconFont);
@@ -500,12 +574,13 @@ public:
         }
 
         int right = inner.right() + 1;
-        const QRect durationRect(right - 48, inner.top(), 48, inner.height());
-        right -= 48 + 8;
+        const int durationWidth = qMax(38, option.fontMetrics.horizontalAdvance(CTFormatting::time(song.duration)));
+        const QRect durationRect(right - durationWidth, inner.top(), durationWidth, inner.height());
+        right -= durationWidth + 8;
         ui::drawSmoothText(painter, durationRect, CTFormatting::time(song.duration), option.font,
-            CTColors::textSecondary(), Qt::AlignRight | Qt::AlignVCenter);
+            ui::rowTextColor(option, CTColors::textSecondary()), Qt::AlignRight | Qt::AlignVCenter);
 
-        if (!song.isPlayable) {
+        if (!song.isPlayable && inner.width() >= 420) {
             const QString reason = song.unavailableReason.value_or(QString());
             if (!reason.isEmpty()) {
                 const QFontMetrics metrics(option.font);
@@ -514,21 +589,20 @@ public:
                 const QRect reasonRect(right - reasonWidth, inner.top(), reasonWidth, inner.height());
                 right -= reasonWidth + 8;
                 ui::drawSmoothText(painter, reasonRect, elidedReason, option.font,
-                    CTColors::textSecondary(), Qt::AlignRight | Qt::AlignVCenter);
+                    ui::rowTextColor(option, CTColors::textSecondary()), Qt::AlignRight | Qt::AlignVCenter);
             }
         }
 
         const QRect likeRect(right - 18, inner.top(), 18, inner.height());
         right -= 18 + 8;
         if (AppState::shared().isLiked(song.id)) {
-            painter->setPen(CTColors::accent());
+            painter->setPen(ui::rowTextColor(option, CTColors::accent()));
             painter->drawText(likeRect, Qt::AlignCenter, QStringLiteral("♥"));
         }
 
         const int textWidth = qMax(0, right - left);
         if (textWidth > 0) {
             QFont titleFont = option.font;
-            titleFont.setPixelSize(static_cast<int>(CTTypography::Body));
             titleFont.setWeight(song.isPlayable ? QFont::DemiBold : QFont::Normal);
             const QFontMetrics titleMetrics(titleFont);
             const QFontMetrics artistMetrics(option.font);
@@ -541,11 +615,11 @@ public:
 
             ui::drawSmoothText(painter, titleRect,
                 titleMetrics.elidedText(song.title, Qt::ElideRight, textWidth), titleFont,
-                song.isPlayable ? CTColors::textPrimary() : CTColors::textSecondary(),
+                ui::rowTextColor(option, song.isPlayable ? CTColors::textPrimary() : CTColors::textSecondary()),
                 Qt::AlignLeft | Qt::AlignVCenter);
             ui::drawSmoothText(painter, artistRect,
                 artistMetrics.elidedText(song.artistNames(), Qt::ElideRight, textWidth), option.font,
-                CTColors::textSecondary(), Qt::AlignLeft | Qt::AlignVCenter);
+                ui::rowTextColor(option, CTColors::textSecondary()), Qt::AlignLeft | Qt::AlignVCenter);
         }
 
         painter->restore();
@@ -559,7 +633,7 @@ private:
 
 SongListView::SongListView(QWidget* parent)
     : QWidget(parent)
-    , m_list(new QListWidget(this))
+    , m_list(new ui::ActionListWidget(this))
     , m_coverCts(std::make_shared<CancellationTokenSource>())
 {
     auto* layout = new QVBoxLayout(this);
@@ -567,6 +641,7 @@ SongListView::SongListView(QWidget* parent)
     layout->setSpacing(0);
 
     m_list->setFrameShape(QFrame::NoFrame);
+    m_list->setAccessibleName(QStringLiteral("歌曲列表"));
     m_list->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     m_list->setSpacing(2);
     m_list->setUniformItemSizes(true);
@@ -578,7 +653,7 @@ SongListView::SongListView(QWidget* parent)
                                          "QListWidget::item { border: none; border-radius: 8px; }"));
     layout->addWidget(m_list);
 
-    QObject::connect(m_list, &QListWidget::itemDoubleClicked, this, [this](QListWidgetItem* item) {
+    QObject::connect(m_list, &ui::ActionListWidget::rowInvoked, this, [this](QListWidgetItem* item) {
         activateRow(m_list->row(item));
     });
     QObject::connect(m_list, &QListWidget::customContextMenuRequested, this, [this](const QPoint& position) {
@@ -678,7 +753,24 @@ void SongListView::setShowIndex(bool showIndex)
 int SongListView::contentHeight() const
 {
     if (m_songs.isEmpty()) return m_emptyText.isEmpty() ? 0 : 120;
-    return m_songs.size() * (m_rowHeight + 2 * m_list->spacing()) + 2 * m_list->frameWidth();
+    return m_songs.size() * (rowHeight() + 2 * m_list->spacing()) + 2 * m_list->frameWidth();
+}
+
+int SongListView::rowHeight() const
+{
+    return qMax(m_rowHeight, 2 * m_list->fontMetrics().height() + 18);
+}
+
+void SongListView::changeEvent(QEvent* event)
+{
+    QWidget::changeEvent(event);
+    if (event->type() == QEvent::FontChange && m_list) {
+        for (int i = 0; i < m_list->count(); ++i) {
+            auto* item = m_list->item(i);
+            if (item->data(Qt::UserRole).isValid()) item->setSizeHint(QSize(0, rowHeight()));
+        }
+        updateGeometry();
+    }
 }
 
 void SongListView::setRowHeight(int height)
@@ -699,12 +791,16 @@ void SongListView::appendItem(int index)
 {
     const Song& song = m_songs.at(index);
     auto* item = new QListWidgetItem(m_list);
-    item->setSizeHint(QSize(0, m_rowHeight));
+    item->setSizeHint(QSize(0, rowHeight()));
     item->setData(Qt::UserRole, index);
-    item->setToolTip(QStringLiteral("%1 — %2").arg(song.title, song.artistNames()));
-    if (!song.isPlayable) {
-        item->setFlags(item->flags() & ~Qt::ItemIsEnabled);
-    }
+    const QString title = QStringLiteral("%1 — %2").arg(song.title, song.artistNames());
+    const QString description = song.isPlayable ? QString() : song.unavailableReason.value_or(QStringLiteral("不可播放"));
+    item->setText(title);
+    item->setToolTip(description.isEmpty() ? title : title + QStringLiteral(" · ") + description);
+    const auto current = PlayerController::shared().currentSong();
+    const bool active = current && song.id == current->id && song.source == current->source;
+    item->setData(Qt::AccessibleTextRole, active ? item->toolTip() + QStringLiteral(" · 当前曲目") : item->toolTip());
+    item->setData(Qt::AccessibleDescriptionRole, description);
 }
 
 void SongListView::rebuild()
@@ -715,6 +811,7 @@ void SongListView::rebuild()
         if (m_emptyText.isEmpty()) return;
         auto* item = new QListWidgetItem(m_list);
         item->setFlags(Qt::NoItemFlags);
+        item->setText(m_emptyText);
         item->setSizeHint(QSize(0, 120));
         return;
     }
@@ -727,9 +824,18 @@ void SongListView::rebuild()
 
 void SongListView::refreshDynamic()
 {
-    if (m_list && m_list->viewport()) {
-        m_list->viewport()->update();
+    const auto current = PlayerController::shared().currentSong();
+    if (current != m_lastCurrentSong) {
+        for (int i = 0; i < m_songs.size(); ++i) {
+            auto* item = m_list->item(i);
+            if (!item) continue;
+            const Song& song = m_songs.at(i);
+            const bool active = current && song.id == current->id && song.source == current->source;
+            item->setData(Qt::AccessibleTextRole, active ? item->toolTip() + QStringLiteral(" · 当前曲目") : item->toolTip());
+        }
+        m_lastCurrentSong = current;
     }
+    m_list->viewport()->update();
 }
 
 void SongListView::activateRow(int row)
@@ -743,7 +849,7 @@ void SongListView::activateRow(int row)
 void SongListView::showContextMenu(const QPoint& position)
 {
     QListWidgetItem* item = m_list->itemAt(position);
-    if (!item) return;
+    if (!item || !item->data(Qt::UserRole).isValid()) return;
     const int index = item->data(Qt::UserRole).toInt();
     if (index < 0 || index >= m_songs.size()) return;
     const Song song = m_songs[index];
@@ -752,21 +858,23 @@ void SongListView::showContextMenu(const QPoint& position)
     QMenu menu(this);
     menu.addAction(QStringLiteral("立即播放"), [song] {
         PlayerController::shared().playSong(song);
-    });
+    })->setEnabled(song.isPlayable);
     menu.addAction(QStringLiteral("下一首播放"), [song] {
         PlayerController::shared().insertNext(song);
     });
     menu.addAction(QStringLiteral("添加到队列"), [song] {
         PlayerController::shared().appendToQueue(song);
     });
-    menu.addAction(app.isLiked(song.id) ? QStringLiteral("取消喜欢") : QStringLiteral("喜欢"), [&app, song] {
-        detach(app.toggleLike(song));
-    });
-    if (app.isLoggedIn() && !app.userPlaylists().isEmpty()) {
+    if (song.source == SongSource::Netease && app.canPerformWrite()) {
+        menu.addAction(app.isLiked(song.id) ? QStringLiteral("取消喜欢") : QStringLiteral("喜欢"), [&app, song] {
+            detach(app.toggleLike(song));
+        })->setEnabled(!app.isLikeWriteCoolingDown());
+    }
+    if (song.source == SongSource::Netease && app.canPerformWrite() && !app.userPlaylists().isEmpty()) {
         QMenu* addTo = menu.addMenu(QStringLiteral("添加到歌单"));
         const QList<Playlist> playlists = app.userPlaylists();
         for (const Playlist& playlist : playlists) {
-            if (addTo->actions().size() >= 50) break;
+            if (playlist.isSubscribed) continue;
             const Playlist captured = playlist;
             addTo->addAction(captured.name, [&app, captured, song] {
                 detach(app.modifyPlaylist(captured, {song.id}, true));

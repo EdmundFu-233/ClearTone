@@ -24,6 +24,11 @@ public class AppState: ObservableObject {
     /// 当前查看评论的歌曲（评论页）
     @Published var commentSong: Song?
     @Published var searchQuery = ""
+    #if os(macOS)
+    let desktopSearch = SearchSession()
+    @Published var desktopSearchType: SearchType = .song
+    var pendingToolbarSearch: String?
+    #endif
 
     /// 导航历史栈（不含当前页）。详情页是从列表点进来的，
     /// 没有它就无法「返回」—— 之前的版本只有 currentPage，
@@ -98,6 +103,9 @@ public class AppState: ObservableObject {
     /// （一方失败回退缓存、一方拿到新数据）。这里作为唯一 owner。
     @Published public private(set) var userPlaylists: [Playlist] = []
     @Published public private(set) var isLoadingUserPlaylists = false
+    @Published private(set) var userPlaylistsLoadError: String?
+    @Published private(set) var isLoadingLikedSongs = false
+    @Published private(set) var likedSongsLoadError: String?
     /// 加载代次：切换账号时旧请求不得写入
     private var userPlaylistsToken = UUID()
     /// 会话失效后置位，**写操作**据此禁用（`canPerformWrite`）。
@@ -264,7 +272,7 @@ public class AppState: ObservableObject {
         let identityChanged = account?.userID != info.userID
         account = info
         isLoggedIn = true
-        if identityChanged { accountGeneration += 1 }
+        if identityChanged { resetAccountLibrary() }
         // 会话失效后重新登录成功，必须把 `needsReLogin` 放下来。
         //
         // `handleSessionExpired` 会置位它来禁用写操作，但**没有任何地方复位**：
@@ -303,20 +311,7 @@ public class AppState: ObservableObject {
         // 掉登录 = 不是 VIP 了，「自动」档位要跟着回落。
         // 不复位的话退登后仍在按无损请求，白白拿 403。
         PlayerController.shared.setAccountIsVIP(false)
-        hasLoadedLikes = false
-        hasLoadedLikedSongs = false
-        likedIDs = []
-        likedSongs = []
-        likesVersion += 1
-        // 关键：让所有在途的用户数据请求作废
-        accountGeneration += 1
-        userPlaylistsToken = UUID()
-        // 内存里的歌单也要清。它原先只清磁盘缓存（`clearLikedCache` 那支），
-        // 于是「A 退出 → B 登录 → B 拉歌单失败」时，资料库会把 **A 的歌单**
-        // 挂在 B 的账号下显示，点进去加载的也是 A 的歌单。
-        // 在途请求靠上面的 token 作废，所以这里直接清空不会被迟到的响应写回来。
-        userPlaylists = []
-        isLoadingUserPlaylists = false
+        resetAccountLibrary()
         // 注意这里**不动 pageHistory**：掉线与「用户在哪一页」无关，
         // 重置导航栈会把用户从详情页里踹出来，重新登录后还要再点回去。
         PersistenceStore.shared.clearCachedAccount()
@@ -324,6 +319,25 @@ public class AppState: ObservableObject {
             PersistenceStore.shared.clearCachedLikedSongs(owner: owner)
             PersistenceStore.shared.clearCachedUserPlaylists(owner: owner)
         }
+    }
+
+    private func resetAccountLibrary() {
+        accountGeneration += 1
+        likedLoadToken = UUID()
+        userPlaylistsToken = UUID()
+        hasLoadedLikes = false
+        hasLoadedLikedSongs = false
+        likedIDs = []
+        likedSongs = []
+        likesVersion += 1
+        isLoadingLikedSongs = false
+        likedSongsLoadError = nil
+        userPlaylists = []
+        isLoadingUserPlaylists = false
+        userPlaylistsLoadError = nil
+        likeWriteCooldownUntil = nil
+        likesWriteError = nil
+        likeRequestsInFlight.removeAll()
     }
 
     // MARK: - 用户数据磁盘缓存（账号维度）
@@ -462,11 +476,14 @@ public class AppState: ObservableObject {
     func isLiked(_ songID: String) -> Bool { likedIDs.contains(songID) }
 
     func loadLikedSongs(force: Bool = false) async {
-        guard isLoggedIn, likeRequestsInFlight.isEmpty else { return }
+        guard isLoggedIn, !isLoadingLikedSongs, likeRequestsInFlight.isEmpty else { return }
         if hasLoadedLikes && hasLoadedLikedSongs && !force { return }
         let writeRevision = likedWriteRevision
         let loadToken = UUID()
         likedLoadToken = loadToken
+        isLoadingLikedSongs = true
+        likedSongsLoadError = nil
+        defer { if likedLoadToken == loadToken { isLoadingLikedSongs = false } }
         // 账号代次：切换账号/退出会自增。await 之后必须比对，
         // 否则「A 账号请求在途 → 退出 → B 账号登录 → A 的响应回来」
         // 会把 A 的收藏写进 B 的界面，并污染磁盘缓存。
@@ -480,10 +497,10 @@ public class AppState: ObservableObject {
             guard generation == accountGeneration, dataContext == dataContextKey,
                   loadToken == likedLoadToken, writeRevision == likedWriteRevision,
                   !Task.isCancelled else { return }
-            applyLikedSongs(
-                owner.map { PersistenceStore.shared.loadCachedLikedSongs(owner: $0) } ?? [],
-                ids: ids
-            )
+            let previous = likedSongs.isEmpty
+                ? owner.map { PersistenceStore.shared.loadCachedLikedSongs(owner: $0) } ?? []
+                : likedSongs
+            applyLikedSongs(previous, ids: ids)
             if let owner { PersistenceStore.shared.saveCachedLikedSongIDs(ids, owner: owner) }
             hasLoadedLikes = true
 
@@ -496,6 +513,9 @@ public class AppState: ObservableObject {
             if let owner { PersistenceStore.shared.saveCachedLikedSongs(songs, owner: owner) }
             hasLoadedLikedSongs = true
         } catch {
+            guard generation == accountGeneration, loadToken == likedLoadToken,
+                  writeRevision == likedWriteRevision, !Task.isCancelled else { return }
+            likedSongsLoadError = error.ctUserMessage
             CTLog.general.error("加载喜欢的歌曲失败: \(CTLog.sanitize(error.localizedDescription))")
         }
     }
@@ -510,21 +530,15 @@ public class AppState: ObservableObject {
     /// 先用本地缓存立即填充避免空白，再拉网络。带代次令牌，
     /// 切换账号后旧请求返回会被丢弃，不会串号。
     func loadUserPlaylists() async {
+        guard isLoggedIn, !isLoadingUserPlaylists else { return }
         let token = UUID()
         userPlaylistsToken = token
         let generation = accountGeneration
-        guard isLoggedIn else {
-            userPlaylists = []
-            return
-        }
         if userPlaylists.isEmpty, let owner = cacheOwnerID {
-            let cached = PersistenceStore.shared.loadCachedUserPlaylists(owner: owner)
-            guard userPlaylistsToken == token, !Task.isCancelled else { return }
-            userPlaylists = cached
+            userPlaylists = PersistenceStore.shared.loadCachedUserPlaylists(owner: owner)
         }
-        isLoadingUserPlaylists = userPlaylists.isEmpty
-        // 用 defer 复位：成功路径会在代次/取消校验失败时提前 return，
-        // 卡住的话空歌单账号的侧栏会一直转圈（其它 session 都靠 defer 兜底）。
+        isLoadingUserPlaylists = true
+        userPlaylistsLoadError = nil
         defer { if userPlaylistsToken == token { isLoadingUserPlaylists = false } }
         do {
             let loaded = try await provider.fetchUserPlaylists()
@@ -535,8 +549,8 @@ public class AppState: ObservableObject {
                 PersistenceStore.shared.saveCachedUserPlaylists(loaded, owner: owner)
             }
         } catch {
-            guard userPlaylistsToken == token else { return }
-            // 失败时保留缓存内容，避免侧栏闪空
+            guard userPlaylistsToken == token, generation == accountGeneration, !Task.isCancelled else { return }
+            userPlaylistsLoadError = error.ctUserMessage
             CTLog.general.error("加载歌单失败: \(CTLog.sanitize(error.localizedDescription))")
         }
     }

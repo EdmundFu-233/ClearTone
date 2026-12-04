@@ -32,6 +32,7 @@
 #include <QFont>
 #include <QGuiApplication>
 #include <QHBoxLayout>
+#include <QInputMethodEvent>
 #include <QJsonObject>
 #include <QJsonValue>
 #include <QKeyEvent>
@@ -52,6 +53,7 @@
 #include <QStyleHints>
 #include <QTextEdit>
 #include <QVBoxLayout>
+#include <QWidgetAction>
 
 #include <algorithm>
 #include <cmath>
@@ -78,16 +80,15 @@ QString glyphButtonStyle(double size)
     return QStringLiteral(
         "QPushButton { background: transparent; border: none; color: %1; font-size: %2px;"
         " font-family: 'lucide'; }"
-        "QPushButton:hover { background: %3; border-radius: 6px; }")
-        .arg(CTColors::textPrimary().name())
-        .arg(size)
-        .arg(CTColors::overlay().name());
+        "QPushButton:hover { background: %3; border-radius: 6px; }"
+        "QPushButton:focus { border: 2px solid palette(text); border-radius: 6px; }")
+        .arg(CTColors::textPrimary().name()).arg(size).arg(CTColors::overlay().name());
 }
 
 QString plainTextButtonStyle()
 {
     return QStringLiteral(
-        "QPushButton { background: transparent; border: none; color: %1; font-size: 13px;"
+        "QPushButton { background: transparent; border: none; color: %1;"
         " padding: 0 6px; }"
         "QPushButton:hover { background: %2; border-radius: 6px; }")
         .arg(CTColors::accent().name(), CTColors::overlay().name());
@@ -112,7 +113,7 @@ QPushButton* makeTextButton(const QString& text, const QColor& color, QWidget* p
     button->setCursor(Qt::PointingHandCursor);
     button->setStyleSheet(QStringLiteral(
         "QPushButton { background: transparent; border: none; color: %1; padding: 4px 6px;"
-        " font-size: 13px; }"
+        " }"
         "QPushButton:hover { background: %2; border-radius: 6px; }")
                               .arg(color.name(), CTColors::overlay().name()));
     return button;
@@ -150,20 +151,16 @@ void appendSubscription(QList<std::function<void()>>& subscriptions, Event& even
 MainWindow::MainWindow(QWidget* parent)
     : QMainWindow(parent)
 {
-#ifdef Q_OS_WIN
-    setWindowFlags(Qt::Window | Qt::FramelessWindowHint | Qt::WindowMinMaxButtonsHint
-        | Qt::WindowSystemMenuHint);
-#endif
     applyTheme();
 
     setWindowTitle(QStringLiteral("澄音 ClearTone"));
-    setMinimumSize(900, 560);
+    setMinimumSize(500, 480);
     // 默认尺寸不能超过屏幕可用区域：1080p + 125%/150% 缩放下逻辑高度只有
     // 864/720，写死 780 会把底部播放条挤出屏幕。
     if (const QScreen* targetScreen = QGuiApplication::primaryScreen()) {
         const QRect available = targetScreen->availableGeometry();
-        resize(qBound(900, available.width() - 60, 1200),
-            qBound(560, available.height() - 60, 780));
+        resize(qBound(500, available.width() - 60, 1200),
+            qBound(480, available.height() - 60, 780));
     } else {
         resize(1200, 780);
     }
@@ -183,15 +180,13 @@ void MainWindow::buildUi()
     auto* rootLayout = new QVBoxLayout(central);
     rootLayout->setContentsMargins(0, 0, 0, 0);
     rootLayout->setSpacing(0);
-#ifdef Q_OS_WIN
-    rootLayout->addWidget(buildTitleBar(central));
-#endif
 
     auto* upper = new QWidget(central);
     auto* upperLayout = new QHBoxLayout(upper);
     upperLayout->setContentsMargins(0, 0, 0, 0);
     upperLayout->setSpacing(0);
-    upperLayout->addWidget(buildSidebar(upper));
+    m_sidebar = buildSidebar(upper);
+    upperLayout->addWidget(m_sidebar);
     upperLayout->addWidget(buildContentColumn(upper), 1);
     rootLayout->addWidget(upper, 1);
     rootLayout->addWidget(buildPlayerBar(central));
@@ -229,8 +224,16 @@ void MainWindow::resetUiPointers()
     m_backButton = nullptr;
     m_pageTitle = nullptr;
     m_settingsButton = nullptr;
-    m_titleBar = nullptr;
-    m_maximizeButton = nullptr;
+    m_navigationMenu = nullptr;
+    m_searchButton = nullptr;
+    m_searchKey = nullptr;
+    m_sidebar = nullptr;
+    m_sidebarHeader = nullptr;
+    m_playlistHeading = nullptr;
+    m_transportGroup = nullptr;
+    m_barMore = nullptr;
+    m_activeOverlay.clear();
+    m_overlayReturnFocus.clear();
     m_content = nullptr;
     m_barCover = nullptr;
     m_barTitle = nullptr;
@@ -301,108 +304,19 @@ void MainWindow::restoreUiFromBackground()
     subscribeEvents();
 }
 
-class AccountCard final : public QFrame {
-public:
-    std::function<void()> onActivated;
-protected:
-    void mouseReleaseEvent(QMouseEvent* event) override
-    {
-        if (event->button() == Qt::LeftButton && rect().contains(event->pos())) {
-            if (onActivated) onActivated();
-            event->accept();
-            return;
-        }
-        QFrame::mouseReleaseEvent(event);
-    }
-    void keyPressEvent(QKeyEvent* event) override
-    {
-        if (event->key() == Qt::Key_Return || event->key() == Qt::Key_Space) {
-            if (onActivated) onActivated();
-            event->accept();
-            return;
-        }
-        QFrame::keyPressEvent(event);
-    }
-};
-
-QWidget* MainWindow::buildTitleBar(QWidget* parent)
-{
-    m_titleBar = new QWidget(parent);
-    m_titleBar->setObjectName(QStringLiteral("ctTitleBar"));
-    m_titleBar->setFixedHeight(36);
-    m_titleBar->setStyleSheet(QStringLiteral("#ctTitleBar { background: %1; border-bottom: 1px solid %2; }")
-                                  .arg(CTColors::panel().name(), CTColors::border().name()));
-    auto* layout = new QHBoxLayout(m_titleBar);
-    layout->setContentsMargins(14, 0, 0, 0);
-    layout->setSpacing(0);
-    auto* title = ui::secondaryLabel(QStringLiteral("澄音 ClearTone"));
-    layout->addWidget(title);
-    layout->addStretch(1);
-    auto makeControl = [this, layout](const QString& glyph, const QString& tip, auto callback) {
-        auto* button = new QPushButton(glyph, m_titleBar);
-        button->setFlat(true);
-        button->setCursor(Qt::PointingHandCursor);
-        button->setToolTip(tip);
-        button->setAccessibleName(tip);
-        button->setFixedSize(46, 34);
-        button->setStyleSheet(QStringLiteral(
-            "QPushButton { background: transparent; border: none; color: %1;"
-            " font-family: 'Segoe UI', 'Segoe UI Symbol', 'Microsoft YaHei UI'; font-size: 16px; }"
-            "QPushButton:hover { background: %2; }")
-                                  .arg(CTColors::textPrimary().name(), CTColors::overlay().name()));
-        layout->addWidget(button);
-        connect(button, &QPushButton::clicked, this, callback);
-        return button;
-    };
-    makeControl(QStringLiteral("−"), QStringLiteral("最小化"), [this] { showMinimized(); });
-    m_maximizeButton = makeControl(QStringLiteral("□"), QStringLiteral("最大化/还原"), [this] {
-        if (isMaximized()) showNormal(); else showMaximized();
-    });
-    auto* close = makeControl(QStringLiteral("×"), QStringLiteral("关闭"), [this] { this->close(); });
-    close->setStyleSheet(QStringLiteral(
-        "QPushButton { background: transparent; border: none; color: %1;"
-        " font-family: 'Segoe UI', 'Segoe UI Symbol', 'Microsoft YaHei UI'; font-size: 19px; }"
-        "QPushButton:hover { background: #c42b32; color: white; }")
-                             .arg(CTColors::textPrimary().name()));
-    return m_titleBar;
-}
-
 bool MainWindow::nativeEvent(const QByteArray& eventType, void* message, qintptr* result)
 {
 #ifdef Q_OS_WIN
-    if (eventType == QByteArrayLiteral("windows_generic_MSG") && m_titleBar) {
+    if (eventType == QByteArrayLiteral("windows_generic_MSG")) {
         const auto* msg = static_cast<MSG*>(message);
-        if (msg->message == WM_NCHITTEST) {
-            const QPoint point = mapFromGlobal(QCursor::pos());
-            if (rect().contains(point) && !isMaximized()) {
-                constexpr int border = 6;
-                const bool left = point.x() < border;
-                const bool right = point.x() >= width() - border;
-                const bool top = point.y() < border;
-                const bool bottom = point.y() >= height() - border;
-                if (top && left) *result = HTTOPLEFT;
-                else if (top && right) *result = HTTOPRIGHT;
-                else if (bottom && left) *result = HTBOTTOMLEFT;
-                else if (bottom && right) *result = HTBOTTOMRIGHT;
-                else if (left) *result = HTLEFT;
-                else if (right) *result = HTRIGHT;
-                else if (top) *result = HTTOP;
-                else if (bottom) *result = HTBOTTOM;
-                else *result = HTCLIENT;
-                if (*result != HTCLIENT) return true;
-            }
-            const QPoint titlePoint = m_titleBar->mapFrom(this, point);
-            if (m_titleBar->rect().contains(titlePoint)
-                && !qobject_cast<QPushButton*>(m_titleBar->childAt(titlePoint))) {
-                *result = HTCAPTION;
-                return true;
-            }
+        if (msg->message == WM_SETTINGCHANGE || msg->message == WM_SYSCOLORCHANGE
+            || msg->message == WM_THEMECHANGED || msg->message == WM_DPICHANGED) {
+            QMetaObject::invokeMethod(this, [this] {
+                CTTheme::refreshSystemPreferences();
+                updateResponsiveGeometry();
+            }, Qt::QueuedConnection);
         }
     }
-#else
-    Q_UNUSED(eventType);
-    Q_UNUSED(message);
-    Q_UNUSED(result);
 #endif
     return QMainWindow::nativeEvent(eventType, message, result);
 }
@@ -470,6 +384,7 @@ QWidget* MainWindow::buildSidebar(QWidget* parent)
     sideLayout->setSpacing(0);
 
     auto* header = new QWidget(side);
+    m_sidebarHeader = header;
     auto* headerLayout = new QVBoxLayout(header);
     headerLayout->setContentsMargins(16, 12, 12, 8);
     headerLayout->setSpacing(2);
@@ -485,7 +400,6 @@ QWidget* MainWindow::buildSidebar(QWidget* parent)
     brandTextLayout->setContentsMargins(0, 0, 0, 0);
     brandTextLayout->setSpacing(0);
     brandTextLayout->addWidget(ui::titleLabel(QStringLiteral("澄音"), 20, true));
-    brandTextLayout->addWidget(ui::secondaryElidedLabel(QStringLiteral("ClearTone")));
     brandLayout->addWidget(brandText, 1);
     headerLayout->addWidget(brandRow);
     sideLayout->addWidget(header);
@@ -513,14 +427,11 @@ QWidget* MainWindow::buildSidebar(QWidget* parent)
     m_sidebarList->setIconSize(QSize(20, 20));
     m_sidebarList->setSpacing(1);
     m_sidebarList->setFocusPolicy(Qt::StrongFocus);
+    m_sidebarList->setAccessibleName(QStringLiteral("主导航"));
+    m_sidebarList->setMouseTracking(true);
     m_sidebarList->setStyleSheet(QStringLiteral(
-        "QListWidget { background: %6; border: none; outline: none; }"
-        "QListWidget::item { padding: 0 12px; border-radius: 8px; color: %1; background: %6; }"
-        "QListWidget::item:hover { background: %2; }"
-        "QListWidget::item:selected { background: %3; color: %4; font-weight: 600; }"
-        "QListWidget::item:disabled { color: %5; background: %6; }")
-        .arg(CTColors::textPrimary().name(), CTColors::overlay().name(), CTColors::accentSoft().name(),
-            CTColors::accent().name(), CTColors::textSecondary().name(), CTColors::panel().name()));
+        "QListWidget { background: palette(base); border: none; outline: none;"
+        " selection-background-color: palette(highlight); selection-color: palette(highlighted-text); }"));
     QObject::connect(m_sidebarList, &QListWidget::currentRowChanged, this, [this](int row) {
         if (m_syncingSidebar || row < 0) return;
         QListWidgetItem* item = m_sidebarList->item(row);
@@ -529,7 +440,8 @@ QWidget* MainWindow::buildSidebar(QWidget* parent)
     });
     scrollLayout->addWidget(m_sidebarList);
 
-    scrollLayout->addWidget(ui::secondaryLabel(QStringLiteral("创建的歌单")));
+    m_playlistHeading = ui::secondaryLabel(QStringLiteral("创建的歌单"));
+    scrollLayout->addWidget(m_playlistHeading);
     m_playlistPanel = new QWidget(scrollContent);
     m_playlistLayout = new QVBoxLayout(m_playlistPanel);
     m_playlistLayout->setContentsMargins(0, 0, 0, 0);
@@ -548,16 +460,17 @@ QWidget* MainWindow::buildSidebar(QWidget* parent)
     accountWrapLayout->setContentsMargins(10, 8, 10, 10);
     accountWrapLayout->setSpacing(0);
 
-    auto* accountFrame = new AccountCard();
+    auto* accountFrame = new ui::CardButton();
     accountFrame->setObjectName(QStringLiteral("ctAccount"));
     accountFrame->setStyleSheet(QStringLiteral(
         "#ctAccount { background: %1; border-radius: 10px; border: 1px solid %2; }"
-        "#ctAccount:hover { border-color: %3; }")
+        "#ctAccount:hover { border-color: %3; }"
+        "#ctAccount:focus { border: 2px solid palette(text); }")
                                     .arg(CTColors::overlay().name(), CTColors::border().name(),
                                         CTColors::accent().name()));
     m_accountButton = accountFrame;
     m_accountButton->setCursor(Qt::PointingHandCursor);
-    m_accountButton->setFixedHeight(58);
+    m_accountButton->setMinimumHeight(58);
     m_accountButton->setFocusPolicy(Qt::StrongFocus);
     m_accountButton->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
 
@@ -580,13 +493,11 @@ QWidget* MainWindow::buildSidebar(QWidget* parent)
     accountTextLayout->setSpacing(2);
     accountTextLayout->addStretch(1);
     m_accountName = new ui::ElidedLabel(QStringLiteral("未登录"), accountText);
-    m_accountName->setStyleSheet(QStringLiteral("color: %1; font-size: %2px; font-weight: 600;")
-                                     .arg(CTColors::textPrimary().name())
-                                     .arg(CTTypography::Body));
+    m_accountName->setStyleSheet(QStringLiteral("color: %1; font-weight: 600;")
+                                     .arg(CTColors::textPrimary().name()));
     m_accountHint = ui::secondaryElidedLabel(QStringLiteral("点击扫码登录"));
     m_accountHint->setObjectName(QStringLiteral("ctAccountHint"));
-    m_accountHint->setStyleSheet(
-        QStringLiteral("color: %1; font-size: 11px;").arg(CTColors::textSecondary().name()));
+
     accountTextLayout->addWidget(m_accountName);
     accountTextLayout->addWidget(m_accountHint);
     accountTextLayout->addStretch(1);
@@ -595,7 +506,7 @@ QWidget* MainWindow::buildSidebar(QWidget* parent)
     for (QWidget* child : m_accountButton->findChildren<QWidget*>())
         child->setAttribute(Qt::WA_TransparentForMouseEvents);
     m_accountButton->setAccessibleName(QStringLiteral("账号与登录"));
-    accountFrame->onActivated = [] {
+    accountFrame->onClicked = [] {
         AppState& app = AppState::shared();
         if (!app.account()) {
             app.setIsLoginPresented(true);
@@ -628,22 +539,33 @@ QWidget* MainWindow::buildContentColumn(QWidget* parent)
         [] { AppState::shared().goBack(); });
     QObject::connect(m_settingsButton, &QPushButton::clicked, this,
         [] { AppState::shared().switchToTopLevel(Page::Settings); });
+    m_navigationMenu = makeGlyphButton(QStringLiteral("\uE118"), QStringLiteral("主导航"), 18, header);
+    m_navigationMenu->setObjectName(QStringLiteral("ctNavigationMenu"));
+    auto* navigation = new QMenu(m_navigationMenu);
+    connect(navigation, &QMenu::aboutToShow, this, [this, navigation] { populateNavigationMenu(navigation); });
+    m_navigationMenu->setMenu(navigation);
+    m_navigationMenu->setStyleSheet(m_navigationMenu->styleSheet()
+        + QStringLiteral("QPushButton::menu-indicator { image: none; width: 0; }"));
+    headerLayout->addWidget(m_navigationMenu);
     headerLayout->addWidget(m_backButton);
     headerLayout->addWidget(m_pageTitle);
     headerLayout->addStretch(1);
-    auto* search = ui::ghostButton(QStringLiteral("搜索音乐                         Ctrl F"));
-    search->setObjectName(QStringLiteral("ctGlobalSearch"));
-    search->setMinimumWidth(220);
-    search->setMaximumWidth(340);
-    search->setIcon(CTTheme::icon(page::glyph(Page::Search)));
-    search->setProperty("ctIconGlyph", page::glyph(Page::Search));
-    search->setAccessibleName(QStringLiteral("搜索音乐"));
-    connect(search, &QPushButton::clicked, this, [this] {
-        AppState::shared().switchToTopLevel(Page::Search);
-        if (auto* edit = m_content->currentWidget()->findChild<QLineEdit*>()) edit->setFocus();
-    });
-    headerLayout->addWidget(search);
-    headerLayout->addSpacing(8);
+    m_searchButton = ui::ghostButton(QString());
+    m_searchButton->setObjectName(QStringLiteral("ctGlobalSearch"));
+    m_searchButton->setAccessibleName(QStringLiteral("搜索音乐"));
+    m_searchButton->setMaximumWidth(320);
+    m_searchButton->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
+    auto* searchLayout = new QHBoxLayout(m_searchButton);
+    searchLayout->setContentsMargins(12, 4, 12, 4);
+    auto* searchText = new QLabel(QStringLiteral("搜索音乐"), m_searchButton);
+    searchText->setAttribute(Qt::WA_TransparentForMouseEvents);
+    searchLayout->addWidget(searchText);
+    searchLayout->addStretch(1);
+    m_searchKey = ui::secondaryLabel(QKeySequence::keyBindings(QKeySequence::Find).value(0).toString(QKeySequence::NativeText));
+    m_searchKey->setAttribute(Qt::WA_TransparentForMouseEvents);
+    searchLayout->addWidget(m_searchKey);
+    connect(m_searchButton, &QPushButton::clicked, this, &MainWindow::focusSearch);
+    headerLayout->addWidget(m_searchButton, 1);
     headerLayout->addWidget(m_settingsButton);
     layout->addWidget(header);
 
@@ -673,9 +595,10 @@ QWidget* MainWindow::buildPlayerBar(QWidget* parent)
     m_expandButton->setFlat(true);
     m_expandButton->setCursor(Qt::PointingHandCursor);
     m_expandButton->setToolTip(QStringLiteral("打开正在播放"));
+    m_expandButton->setAccessibleName(m_expandButton->toolTip());
     m_expandButton->setFixedSize(56, 56);
     m_expandButton->setStyleSheet(QStringLiteral(
-        "QPushButton { background: transparent; border: none; padding: 0; }"));
+        "QPushButton { background: transparent; border: none; padding: 0; } QPushButton:focus { border: 2px solid palette(text); }"));
     auto* coverLayout = new QVBoxLayout(m_expandButton);
     coverLayout->setContentsMargins(0, 0, 0, 0);
     m_barCover = new CoverImage(m_expandButton);
@@ -696,14 +619,13 @@ QWidget* MainWindow::buildPlayerBar(QWidget* parent)
     m_titleButton->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
     m_titleButton->setMaximumWidth(250);
     m_titleButton->setStyleSheet(QStringLiteral(
-        "QPushButton { background: transparent; border: none; text-align: left; padding: 4px; }"));
+        "QPushButton { background: transparent; border: none; text-align: left; padding: 4px; } QPushButton:focus { border: 2px solid palette(text); }"));
     auto* titleLayout = new QVBoxLayout(m_titleButton);
     titleLayout->setContentsMargins(0, 0, 0, 0);
     titleLayout->setSpacing(2);
     m_barTitle = new ui::ElidedLabel(QStringLiteral("未在播放"), m_titleButton);
-    m_barTitle->setStyleSheet(QStringLiteral("color: %1; font-size: %2px; font-weight: 600;")
-                                  .arg(CTColors::textPrimary().name())
-                                  .arg(CTTypography::Body));
+    m_barTitle->setStyleSheet(QStringLiteral("color: %1; font-weight: 600;")
+                                  .arg(CTColors::textPrimary().name()));
     m_barArtist = new ui::ElidedLabel(QString(), m_titleButton);
     m_barArtist->setStyleSheet(QStringLiteral("color: %1;").arg(CTColors::textSecondary().name()));
     titleLayout->addWidget(m_barTitle);
@@ -724,15 +646,16 @@ QWidget* MainWindow::buildPlayerBar(QWidget* parent)
             (new AddToPlaylistDialog(*song, this))->open();
     });
     leftLayout->addWidget(m_addToPlaylistButton);
-    left->setMinimumWidth(190);
+    left->setMinimumWidth(125);
 
     auto* center = new QWidget(bar);
-    center->setMinimumWidth(240);
+    center->setMinimumWidth(168);
     auto* centerLayout = new QVBoxLayout(center);
     centerLayout->setContentsMargins(0, 0, 0, 0);
     centerLayout->setSpacing(2);
 
     auto* transport = new QWidget(center);
+    m_transportGroup = transport;
     auto* transportLayout = new QHBoxLayout(transport);
     transportLayout->setContentsMargins(0, 0, 0, 0);
     transportLayout->setSpacing(18);
@@ -748,7 +671,7 @@ QWidget* MainWindow::buildPlayerBar(QWidget* parent)
     transportLayout->addStretch(1);
     m_playPauseButton->setObjectName(QStringLiteral("ctPrimaryPlay"));
     m_playPauseButton->setFixedSize(42, 42);
-    m_playPauseButton->setStyleSheet(QStringLiteral("QPushButton { background: %1; color: %2; font-family: lucide; font-size: 20px; min-width: 42px; max-width: 42px; min-height: 42px; max-height: 42px; border: none; border-radius: 20px; padding: 0; } QPushButton:focus { border: 2px solid %3; }").arg(CTColors::accent().name(), CTColors::panel().name(), CTColors::textPrimary().name()));
+    m_playPauseButton->setStyleSheet(QStringLiteral("QPushButton { background: palette(link); color: palette(bright-text); font-family: lucide; font-size: 20px; min-width: 42px; max-width: 42px; min-height: 42px; max-height: 42px; border: none; border-radius: 20px; padding: 0; } QPushButton:focus { border: 2px solid palette(bright-text); }"));
     transportLayout->addWidget(m_prevButton);
     transportLayout->addWidget(m_playPauseButton);
     transportLayout->addWidget(m_nextButton);
@@ -835,6 +758,13 @@ QWidget* MainWindow::buildPlayerBar(QWidget* parent)
     rightLayout->addWidget(m_qualityButton);
     rightLayout->addWidget(m_muteButton);
     rightLayout->addWidget(m_volumeSlider);
+    m_barMore = makeGlyphButton(QStringLiteral("\uE0BA"), QStringLiteral("更多播放操作"), 17, right);
+    m_barMore->setObjectName(QStringLiteral("ctPlayerMore"));
+    auto* more = new QMenu(m_barMore);
+    connect(more, &QMenu::aboutToShow, this, [this, more] { populatePlaybackMenu(more); });
+    m_barMore->setMenu(more);
+    m_barMore->setStyleSheet(m_barMore->styleSheet() + QStringLiteral("QPushButton::menu-indicator { image: none; width: 0; }"));
+    rightLayout->addWidget(m_barMore);
 
     layout->addWidget(left, 3);
     layout->addWidget(center, 4);
@@ -845,7 +775,6 @@ QWidget* MainWindow::buildPlayerBar(QWidget* parent)
 void MainWindow::buildOverlays()
 {
     m_nowPlayingOverlay = new QFrame(this);
-    m_nowPlayingOverlay->setProperty("ctImmersive", true);
     m_nowPlayingOverlay->setObjectName(QStringLiteral("ctNowPlayingOverlay"));
     m_nowPlayingOverlay->setStyleSheet(
         QStringLiteral("#ctNowPlayingOverlay { background: #10141c; }"));
@@ -867,6 +796,8 @@ void MainWindow::buildOverlays()
     auto* nowPlayingHint = ui::secondaryLabel(QStringLiteral("正在播放"));
     nowPlayingHint->setStyleSheet(QStringLiteral("color: #a8b3c5;"));
     nowPlayingHeaderLayout->addWidget(collapse);
+    collapse->setAccessibleName(QStringLiteral("关闭正在播放"));
+    m_nowPlayingOverlay->setFocusProxy(collapse);
     nowPlayingHeaderLayout->addStretch(1);
     nowPlayingHeaderLayout->addWidget(m_nowPlayingTitle);
     nowPlayingHeaderLayout->addStretch(1);
@@ -877,6 +808,7 @@ void MainWindow::buildOverlays()
 
     m_queueOverlay = new QFrame(this);
     m_queueOverlay->setObjectName(QStringLiteral("ctQueueOverlay"));
+    m_queueOverlay->setAccessibleName(QStringLiteral("播放队列"));
     m_queueOverlay->setStyleSheet(
         QStringLiteral("#ctQueueOverlay { background: rgba(0, 0, 0, 0.6); }"));
     auto* queueLayout = new QHBoxLayout(m_queueOverlay);
@@ -890,17 +822,9 @@ void MainWindow::buildOverlays()
     auto* queuePanelLayout = new QVBoxLayout(queuePanel);
     queuePanelLayout->setContentsMargins(0, 0, 0, 0);
     queuePanelLayout->setSpacing(0);
-    auto* queueHeader = new QWidget(queuePanel);
-    auto* queueHeaderLayout = new QHBoxLayout(queueHeader);
-    queueHeaderLayout->setContentsMargins(16, 14, 10, 8);
-    queueHeaderLayout->addWidget(ui::titleLabel(L10n::Common::Queue, 16, true));
-    queueHeaderLayout->addStretch(1);
-    auto* queueClose = makeGlyphButton(QStringLiteral("\uE1B1"), L10n::Common::Close, 14, queueHeader);
-    QObject::connect(queueClose, &QPushButton::clicked, this,
-        [] { AppState::shared().setShowQueue(false); });
-    queueHeaderLayout->addWidget(queueClose);
-    queuePanelLayout->addWidget(queueHeader);
-    queuePanelLayout->addWidget(PageFactory::resolveOverlay(OverlayKind::Queue), 1);
+    auto* queueView = PageFactory::resolveOverlay(OverlayKind::Queue);
+    queuePanelLayout->addWidget(queueView, 1);
+    m_queueOverlay->setFocusProxy(queueView);
     queueLayout->addStretch(1);
     queueLayout->addWidget(queuePanel);
     m_queueOverlay->hide();
@@ -948,8 +872,8 @@ void MainWindow::resizeEvent(QResizeEvent* event)
 void MainWindow::changeEvent(QEvent* event)
 {
     QMainWindow::changeEvent(event);
-    if (event->type() == QEvent::WindowStateChange && m_maximizeButton)
-        m_maximizeButton->setText(isMaximized() ? QStringLiteral("❐") : QStringLiteral("□"));
+    if (event->type() == QEvent::FontChange || event->type() == QEvent::ApplicationFontChange)
+        QMetaObject::invokeMethod(this, &MainWindow::updateResponsiveGeometry, Qt::QueuedConnection);
 }
 
 void MainWindow::showEvent(QShowEvent* event)
@@ -959,6 +883,7 @@ void MainWindow::showEvent(QShowEvent* event)
     }
     QMainWindow::showEvent(event);
     updateOverlayGeometry();
+    updateOverlays();
     TrayIconManager::shared().refreshVisibility();
     if (m_startupCompleted) return;
     m_startupCompleted = true;
@@ -974,7 +899,7 @@ void MainWindow::showEvent(QShowEvent* event)
 
 void MainWindow::keyPressEvent(QKeyEvent* event)
 {
-    if (handleKeyPress(event)) {
+    if (handleKeyPress(event, QApplication::focusWidget())) {
         event->accept();
         return;
     }
@@ -983,15 +908,21 @@ void MainWindow::keyPressEvent(QKeyEvent* event)
 
 bool MainWindow::eventFilter(QObject* watched, QEvent* event)
 {
-    if (event->type() == QEvent::KeyPress) {
-        auto* keyEvent = static_cast<QKeyEvent*>(event);
-        QWidget* widget = qobject_cast<QWidget*>(watched);
-        if (widget != nullptr && widget->window() == this && handleKeyPress(keyEvent)) return true;
+    auto* widget = qobject_cast<QWidget*>(watched);
+    if (widget && widget->window() == this) {
+        if (event->type() == QEvent::InputMethod) {
+            auto* input = static_cast<QInputMethodEvent*>(event);
+            m_inputWithPreedit = input->preeditString().isEmpty() ? nullptr : widget;
+        } else if (event->type() == QEvent::FocusOut && widget == m_inputWithPreedit) {
+            m_inputWithPreedit.clear();
+        } else if (event->type() == QEvent::KeyPress && handleKeyPress(static_cast<QKeyEvent*>(event), widget)) {
+            return true;
+        }
     }
     return QMainWindow::eventFilter(watched, event);
 }
 
-bool MainWindow::handleKeyPress(QKeyEvent* event)
+bool MainWindow::handleKeyPress(QKeyEvent* event, QWidget* target)
 {
     const Qt::KeyboardModifiers modifiers = event->modifiers();
     const bool ctrl = modifiers.testFlag(Qt::ControlModifier);
@@ -1021,6 +952,7 @@ bool MainWindow::handleKeyPress(QKeyEvent* event)
             break;
         }
     }
+    if (m_inputWithPreedit && m_inputWithPreedit == QApplication::focusWidget()) return false;
     if (modifiers == Qt::NoModifier && event->key() == Qt::Key_Escape) {
         AppState& app = AppState::shared();
         if (app.isLoginPresented()) app.setIsLoginPresented(false);
@@ -1030,13 +962,21 @@ bool MainWindow::handleKeyPress(QKeyEvent* event)
         return true;
     }
     if (modifiers == Qt::NoModifier && event->key() == Qt::Key_Space) {
-        QWidget* focus = QApplication::focusWidget();
-        if (qobject_cast<QAbstractButton*>(focus) || qobject_cast<ui::CardButton*>(focus)) return false;
-        if (isTextInputFocused()) return false;
+        if (qobject_cast<QAbstractButton*>(target) || qobject_cast<ui::CardButton*>(target)
+            || qobject_cast<QAbstractItemView*>(target) || qobject_cast<QAbstractSlider*>(target)
+            || (target && target->testAttribute(Qt::WA_InputMethodEnabled))
+            || isTextInputFocused()) return false;
+        if (event->isAutoRepeat()) return true;
         player.togglePlayPause();
         return true;
     }
-    if (!ctrl || alt) return false;
+    if (!ctrl || alt || modifiers.testFlag(Qt::MetaModifier)) return false;
+    if (!shift && event->key() == Qt::Key_F && !m_activeOverlay) {
+        focusSearch();
+        return true;
+    }
+    if (isTextInputFocused() || m_activeOverlay) return false;
+    if (event->isAutoRepeat()) return true;
 
     if (shift) {
         switch (event->key()) {
@@ -1061,10 +1001,6 @@ bool MainWindow::handleKeyPress(QKeyEvent* event)
     }
 
     switch (event->key()) {
-    case Qt::Key_F:
-        AppState::shared().switchToTopLevel(Page::Search);
-        if (auto* edit = m_content->currentWidget()->findChild<QLineEdit*>()) edit->setFocus();
-        return true;
     case Qt::Key_Comma:
         AppState::shared().switchToTopLevel(Page::Settings);
         return true;
@@ -1106,8 +1042,9 @@ bool MainWindow::isTextInputFocused() const
 {
     QWidget* focus = QApplication::focusWidget();
     if (focus == nullptr) return false;
-    return qobject_cast<QLineEdit*>(focus) != nullptr || qobject_cast<QTextEdit*>(focus) != nullptr
-        || qobject_cast<QPlainTextEdit*>(focus) != nullptr;
+    return focus->testAttribute(Qt::WA_InputMethodEnabled)
+        || qobject_cast<QLineEdit*>(focus) || qobject_cast<QTextEdit*>(focus)
+        || qobject_cast<QPlainTextEdit*>(focus);
 }
 
 bool MainWindow::switchToSidebar(QChar digit)
@@ -1137,18 +1074,37 @@ void MainWindow::toggleCurrentLike(bool requireWritePermission)
     ct::detach(std::move(task));
 }
 
+void MainWindow::populateSleepMenu(QMenu* menu)
+{
+    for (int minutes : {15, 30, 45, 60, 90}) {
+        menu->addAction(QStringLiteral("%1 分钟后暂停").arg(minutes),
+            [minutes] { PlayerController::shared().setSleepTimer(minutes); });
+    }
+    if (PlayerController::shared().sleepTimerRemaining() > 0) {
+        menu->addSeparator();
+        menu->addAction(QStringLiteral("关闭定时器"), [] { PlayerController::shared().setSleepTimer(0); });
+    }
+}
+
+void MainWindow::populateRateMenu(QMenu* menu)
+{
+    auto& player = PlayerController::shared();
+    for (float rate : PlayerController::availableRates()) {
+        auto* action = menu->addAction(PlayerController::rateLabel(rate), [this, rate] {
+            PlayerController::shared().setPlaybackRate(rate);
+            m_bar.refreshRate();
+            updateBarRate();
+        });
+        action->setCheckable(true);
+        action->setChecked(std::abs(player.playbackRate() - rate) < 0.001f);
+    }
+}
+
 void MainWindow::openSleepMenu()
 {
     auto* menu = new QMenu(this);
     menu->setAttribute(Qt::WA_DeleteOnClose);
-    for (int minutes : {15, 30, 45, 60, 90}) {
-        QAction* action = menu->addAction(QStringLiteral("%1 分钟").arg(minutes));
-        QObject::connect(action, &QAction::triggered, this,
-            [minutes] { PlayerController::shared().setSleepTimer(minutes); });
-    }
-    menu->addSeparator();
-    QAction* cancel = menu->addAction(QStringLiteral("关闭定时器"));
-    QObject::connect(cancel, &QAction::triggered, [] { PlayerController::shared().setSleepTimer(0); });
+    populateSleepMenu(menu);
     menu->popup(m_sleepButton->mapToGlobal(QPoint(0, -menu->sizeHint().height())));
 }
 
@@ -1156,18 +1112,64 @@ void MainWindow::openRateMenu()
 {
     auto* menu = new QMenu(this);
     menu->setAttribute(Qt::WA_DeleteOnClose);
-    PlayerController& player = PlayerController::shared();
-    for (float rate : PlayerController::availableRates()) {
-        QAction* action = menu->addAction(PlayerController::rateLabel(rate));
-        action->setCheckable(true);
-        action->setChecked(std::abs(player.playbackRate() - rate) < 0.001f);
-        QObject::connect(action, &QAction::triggered, this, [this, rate] {
-            PlayerController::shared().setPlaybackRate(rate);
-            m_bar.refreshRate();
-            updateBarRate();
-        });
-    }
+    populateRateMenu(menu);
     menu->popup(m_rateButton->mapToGlobal(QPoint(0, -menu->sizeHint().height())));
+}
+
+void MainWindow::populatePlaybackMenu(QMenu* menu)
+{
+    menu->clear();
+    auto& player = PlayerController::shared();
+    menu->addAction(QStringLiteral("播放模式 · %1").arg(m_bar.modeLabel()), [&player] { player.cyclePlayMode(); });
+    populateRateMenu(menu->addMenu(QStringLiteral("播放速度 · %1").arg(m_bar.rateLabel())));
+    populateSleepMenu(menu->addMenu(QStringLiteral("睡眠定时")));
+    auto* quality = menu->addMenu(QStringLiteral("请求音质 · %1").arg(m_bar.qualityLabel()));
+    if (const auto source = m_bar.sourceText())
+        quality->addAction(QStringLiteral("当前音源 · %1").arg(*source))->setEnabled(false);
+    quality->addAction(QStringLiteral("切换请求音质"), this, &MainWindow::cycleQuality);
+    auto* volume = menu->addMenu(QStringLiteral("音量 · %1%").arg(m_volumeSlider->value()));
+    volume->addAction(player.isMuted() ? QStringLiteral("取消静音") : QStringLiteral("静音"), m_muteButton, &QPushButton::click);
+    for (int percent : {0, 25, 50, 75, 100})
+        volume->addAction(QStringLiteral("%1%").arg(percent), [this, percent] { m_volumeSlider->setValue(percent); });
+    volume->addAction(QStringLiteral("提高音量"), [this] { m_volumeSlider->setValue(m_volumeSlider->value() + 10); });
+    volume->addAction(QStringLiteral("降低音量"), [this] { m_volumeSlider->setValue(m_volumeSlider->value() - 10); });
+    menu->addAction(m_likeButton->accessibleName(), m_likeButton, &QPushButton::click)->setEnabled(m_likeButton->isEnabled());
+    menu->addAction(QStringLiteral("添加到歌单"), m_addToPlaylistButton, &QPushButton::click)
+        ->setEnabled(m_addToPlaylistButton->isEnabled());
+    menu->addAction(QStringLiteral("打开迷你播放器"), [] { MiniPlayerWindow::toggle(); });
+}
+
+void MainWindow::focusSearch()
+{
+    AppState& app = AppState::shared();
+    if (app.currentPage() != Page::Search) app.switchToTopLevel(Page::Search);
+    if (auto* edit = m_content->currentWidget()->findChild<QLineEdit*>()) edit->setFocus(Qt::ShortcutFocusReason);
+}
+
+void MainWindow::populateNavigationMenu(QMenu* menu)
+{
+    menu->clear();
+    AppState& app = AppState::shared();
+    const Page destination = page::isDetail(app.currentPage()) && !app.pageHistory().isEmpty()
+        ? app.pageHistory().first() : app.currentPage();
+    for (Page page : page::sidebarPages()) {
+        auto* action = menu->addAction(CTTheme::icon(page::glyph(page)), page::displayName(page),
+            [page] { AppState::shared().switchToTopLevel(page); });
+        action->setCheckable(true);
+        action->setChecked(page == destination);
+        if (action->isChecked()) menu->setActiveAction(action);
+    }
+    menu->addSeparator();
+    menu->addAction(app.isLoggedIn() ? QStringLiteral("账号资料") : QStringLiteral("登录网易云音乐"), [this] {
+        if (auto* account = qobject_cast<ui::CardButton*>(m_accountButton)) account->activate();
+    });
+    if (!m_playlistButtons.isEmpty()) {
+        auto* playlists = menu->addMenu(QStringLiteral("创建的歌单"));
+        for (const auto& playlist : app.userPlaylists()) {
+            if (!m_playlistButtons.contains(playlist.id)) continue;
+            playlists->addAction(playlist.name, [id = playlist.id] { AppState::shared().openPlaylist(id); });
+        }
+    }
 }
 
 void MainWindow::cycleQuality()
@@ -1186,6 +1188,7 @@ void MainWindow::showPage(Page page)
     m_shownPage = page;
     m_pageTitle->setText(page::displayName(page));
     m_pageTitle->setVisible(page::isDetail(page));
+    m_searchButton->setVisible(page != Page::Search);
     QWidget* widget = PageFactory::resolve(page);
     if (m_content->indexOf(widget) < 0) m_content->addWidget(widget);
     m_content->setCurrentWidget(widget);
@@ -1222,7 +1225,9 @@ void MainWindow::syncSidebarSelection()
 {
     m_syncingSidebar = true;
     int target = -1;
-    const Page current = AppState::shared().currentPage();
+    const auto& app = AppState::shared();
+    const Page current = page::isDetail(app.currentPage()) && !app.pageHistory().isEmpty()
+        ? app.pageHistory().first() : app.currentPage();
     for (int i = 0; i < m_sidebarList->count(); ++i) {
         QListWidgetItem* item = m_sidebarList->item(i);
         if (item != nullptr && item->data(Qt::UserRole).isValid() && static_cast<Page>(item->data(Qt::UserRole).toInt()) == current) {
@@ -1271,6 +1276,7 @@ void MainWindow::syncPlaylists()
         button->setStyleSheet(playlistButtonStyle(false));
         button->setText(button->fontMetrics().elidedText(playlist.name, Qt::ElideRight, 164));
         button->setToolTip(playlist.name);
+        button->setAccessibleName(playlist.name);
         connect(button, &QPushButton::clicked, this,
             [id = playlist.id] { AppState::shared().openPlaylist(id); });
         m_playlistButtons.insert(playlist.id, button);
@@ -1303,48 +1309,98 @@ void MainWindow::updateOverlays()
 {
     AppState& app = AppState::shared();
     auto applyVisibility = [](QWidget* overlay, bool visible) {
-        if (overlay == nullptr) return;
-        if (overlay->isVisible() != visible) overlay->setVisible(visible);
+        if (!overlay) return;
+        if (overlay->isHidden() == visible) overlay->setVisible(visible);
         if (visible) overlay->raise();
     };
+    QWidget* next = app.isLoginPresented() ? m_loginOverlay
+        : app.showQueue() ? m_queueOverlay : app.isNowPlayingExpanded() ? m_nowPlayingOverlay : nullptr;
+    if (next != m_activeOverlay && next && !m_overlayReturnFocus.contains(next)) {
+        m_overlayReturnFocus.insert(next, QApplication::focusWidget());
+    }
     applyVisibility(m_nowPlayingOverlay, app.isNowPlayingExpanded());
     applyVisibility(m_queueOverlay, app.showQueue());
     applyVisibility(m_loginOverlay, app.isLoginPresented());
+    centralWidget()->setEnabled(!next);
+    for (auto* overlay : {m_nowPlayingOverlay, m_queueOverlay, m_loginOverlay})
+        if (overlay) overlay->setEnabled(overlay == next);
+
+    if (next != m_activeOverlay) {
+        QWidget* previous = m_activeOverlay.data();
+        const bool leaving = previous && previous->isHidden();
+        QPointer<QWidget> focus = leaving ? m_overlayReturnFocus.take(previous) : QPointer<QWidget>();
+        if (!focus || !focus->isVisible() || !focus->isEnabled())
+            focus = next ? next : m_queueButton;
+        m_activeOverlay = next;
+        if (focus && focus->isEnabled()) {
+            if (focus == next && !focus->focusProxy()) {
+                for (auto* button : focus->findChildren<QPushButton*>()) {
+                    if (button->isEnabled() && button->isVisible()) { focus = button; break; }
+                }
+            }
+            focus->setFocus(Qt::OtherFocusReason);
+        }
+    }
 }
 
 void MainWindow::updateResponsiveGeometry()
 {
-    if (m_uiSuspended) return;
-    const bool compact = height() < 680;
-    if (auto* sidebar = findChild<QWidget*>(QStringLiteral("ctSidebar"))) {
-        const int desiredWidth = qBound(184, width() / 6, 224);
-        sidebar->setFixedWidth(desiredWidth);
-        for (auto* button : m_playlistButtons)
-            button->setText(button->fontMetrics().elidedText(button->toolTip(), Qt::ElideRight, desiredWidth - 44));
+    if (m_uiSuspended || !m_sidebarList) return;
+    const bool shortWindow = height() < 680;
+    const bool menuOnly = width() < 650;
+    const bool rail = width() < 820;
+    const bool compactPlayer = width() < 880 || fontMetrics().height() > 22;
+    const int desiredWidth = rail ? 58 : qBound(184, width() / 6, 224);
+
+    const bool recoverNavigationFocus = menuOnly && m_sidebar->isAncestorOf(QApplication::focusWidget());
+    m_navigationMenu->setVisible(rail);
+    if (recoverNavigationFocus) m_navigationMenu->setFocus(Qt::OtherFocusReason);
+    m_sidebar->setVisible(!menuOnly);
+    m_sidebar->setFixedWidth(desiredWidth);
+    m_sidebarHeader->setVisible(!rail);
+    m_playlistHeading->setVisible(!rail);
+    m_playlistPanel->setVisible(!rail);
+    m_accountButton->parentWidget()->setVisible(!rail);
+    m_searchKey->setVisible(width() >= 760);
+    m_sidebarList->setProperty("ctNavigationRail", rail);
+    for (auto* button : m_playlistButtons)
+        button->setText(button->fontMetrics().elidedText(button->toolTip(), Qt::ElideRight, qMax(30, desiredWidth - 44)));
+
+    int totalHeight = 6;
+    for (int i = 0; i < m_sidebarList->count(); ++i) {
+        auto* item = m_sidebarList->item(i);
+        const bool heading = !item->data(Qt::UserRole).isValid();
+        item->setHidden(rail && heading);
+        if (item->isHidden()) continue;
+        const int rowHeight = qMax(m_sidebarList->fontMetrics().height() + (heading ? 5 : 10),
+            heading ? (shortWindow ? 22 : 26) : (shortWindow ? 28 : 34));
+        item->setSizeHint(QSize(0, rowHeight));
+        totalHeight += rowHeight + 2;
     }
-    if (m_sidebarList) {
-        int totalHeight = 6;
-        for (int i = 0; i < m_sidebarList->count(); ++i) {
-            auto* item = m_sidebarList->item(i);
-            const int rowHeight = item->data(Qt::UserRole).isValid() ? (compact ? 28 : 34) : (compact ? 22 : 26);
-            item->setSizeHint(QSize(0, rowHeight));
-            totalHeight += rowHeight + 2;
-        }
-        m_sidebarList->setFixedHeight(totalHeight);
-    }
+    m_sidebarList->setFixedHeight(totalHeight);
+    m_sidebarList->viewport()->update();
     if (auto* bar = findChild<QWidget*>(QStringLiteral("ctPlayerBar")))
-        bar->setFixedHeight(compact ? 88 : 96);
-    if (m_volumeSlider) m_volumeSlider->setFixedWidth(width() < 1000 ? 56 : 80);
+        bar->setFixedHeight(qMax(shortWindow ? 88 : 96, 2 * fontMetrics().height() + 38));
+    m_volumeSlider->setFixedWidth(width() < 1000 ? 56 : 80);
+    m_titleButton->setFixedHeight(qMax(52, 2 * fontMetrics().height() + 2));
+    m_transportGroup->layout()->setSpacing(compactPlayer ? 5 : 18);
+    m_barMore->setVisible(true);
+    for (auto* button : {m_sleepButton, m_modeButton, m_qualityButton, m_muteButton, m_likeButton, m_addToPlaylistButton}) {
+        if (compactPlayer && button->hasFocus()) m_barMore->setFocus();
+        button->setVisible(!compactPlayer);
+    }
+    m_volumeSlider->setVisible(!compactPlayer);
+    updateBarRate();
+    if (auto* panel = findChild<QWidget*>(QStringLiteral("ctQueuePanel")))
+        panel->setFixedWidth(qMin(400, width() - 36));
 }
 
 void MainWindow::updateOverlayGeometry()
 {
     if (m_uiSuspended) return;
-    const int top = m_titleBar != nullptr ? m_titleBar->height() : 0;
-    const QRect area(0, top, width(), qMax(0, height() - top));
-    if (m_nowPlayingOverlay != nullptr) m_nowPlayingOverlay->setGeometry(area);
-    if (m_queueOverlay != nullptr) m_queueOverlay->setGeometry(area);
-    if (m_loginOverlay != nullptr) m_loginOverlay->setGeometry(area);
+    if (m_nowPlayingOverlay) m_nowPlayingOverlay->setGeometry(rect());
+    if (m_queueOverlay) m_queueOverlay->setGeometry(rect());
+    if (m_loginOverlay) m_loginOverlay->setGeometry(rect());
 }
 
 void MainWindow::updateBarSong()
@@ -1353,10 +1409,14 @@ void MainWindow::updateBarSong()
     m_barCover->setCoverURL(m_bar.coverUrl(), 92);
     m_barTitle->setFullText(m_bar.title());
     m_barArtist->setFullText(m_bar.artist());
+    m_titleButton->setAccessibleName(QStringLiteral("打开正在播放，%1").arg(m_bar.title()));
     const auto song = PlayerController::shared().currentSong();
     m_addToPlaylistButton->setEnabled(song && song->source == SongSource::Netease
         && AppState::shared().canPerformWrite());
     m_likeButton->setText(m_bar.likeGlyph());
+    m_likeButton->setAccessibleName(m_bar.isLiked() ? QStringLiteral("取消喜欢") : QStringLiteral("喜欢"));
+    m_likeButton->setEnabled(song && song->source == SongSource::Netease
+        && !AppState::shared().isLikeWriteCoolingDown());
     m_likeButton->setStyleSheet(QStringLiteral(
         "QPushButton { background: transparent; border: none; color: %1; font-size: 16px;"
         " font-family: 'lucide'; }"
@@ -1375,6 +1435,7 @@ void MainWindow::updateBarTransport()
     m_playPauseButton->setAccessibleName(m_bar.playPauseTooltip());
     m_modeButton->setText(m_bar.modeGlyph());
     m_modeButton->setToolTip(m_bar.modeLabel());
+    m_modeButton->setAccessibleName(QStringLiteral("切换播放模式，%1").arg(m_bar.modeLabel()));
 }
 
 void MainWindow::updateBarProgress()
@@ -1407,7 +1468,7 @@ void MainWindow::updateBarRate()
 {
     if (m_uiSuspended || m_rateButton == nullptr) return;
     m_rateButton->setText(m_bar.rateLabel());
-    m_rateButton->setVisible(m_bar.isRateAdjusted());
+    m_rateButton->setVisible(!m_modeButton->isHidden() && m_bar.isRateAdjusted());
 }
 
 void MainWindow::updateSleepButton()

@@ -27,13 +27,17 @@ struct SongCommentsView: View {
             header
             Divider()
 
-            if store.isLoading {
-                ProgressView("加载中...")
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if let error = store.errorMessage {
-                ErrorView(message: error) { Task { await store.reload() } }
+            if let error = store.errorMessage {
+                LibraryLoadError(message: error) { await store.reload() }
+            }
+            if store.isLoading && store.comments.isEmpty {
+                ProgressView("正在加载评论…").frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if store.comments.isEmpty {
-                EmptyStateView(icon: "text.bubble", title: "评论", message: "还没有评论，来说点什么吧")
+                if store.errorMessage == nil {
+                    EmptyStateView(icon: "text.bubble", title: "暂无评论", message: "")
+                } else {
+                    Spacer()
+                }
             } else {
                 list
             }

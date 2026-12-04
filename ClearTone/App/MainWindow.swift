@@ -18,22 +18,23 @@ struct MainWindow: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 0) {
-                NavigationSplitView {
-                    SidebarView()
-                        .navigationSplitViewColumnWidth(min: 210, ideal: 230, max: 240)
-                } detail: {
-                    VStack(spacing: 0) {
-                        ToolbarView()
-                        ContentView()
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            GeometryReader { geometry in
+                HStack(spacing: 0) {
+                    NavigationSplitView {
+                        SidebarView()
+                            .navigationSplitViewColumnWidth(min: 210, ideal: 230, max: 240)
+                    } detail: {
+                        VStack(spacing: 0) {
+                            ToolbarView()
+                            ContentView()
+                                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        }
                     }
-                }
 
-                if appState.showQueue {
-                    Divider()
-                    QueuePanelView()
-                        .transition(.move(edge: .trailing))
+                    if appState.showQueue {
+                        Divider()
+                        QueuePanelView(width: min(320, max(250, geometry.size.width - 710)))
+                    }
                 }
             }
             PlayerBarView()
@@ -84,7 +85,7 @@ struct SidebarView: View {
 
             Section(L10n.Sidebar.playlists) {
                 if appState.isLoggedIn {
-                    if appState.isLoadingUserPlaylists {
+                    if appState.isLoadingUserPlaylists && appState.userPlaylists.isEmpty {
                         HStack(spacing: CTSpacing.sm) {
                             ProgressView()
                                 .controlSize(.small)
@@ -93,7 +94,7 @@ struct SidebarView: View {
                                 .foregroundStyle(CTColors.textSecondary(for: colorScheme))
                             Spacer()
                         }
-                    } else if appState.userPlaylists.isEmpty {
+                    } else if appState.userPlaylists.isEmpty && appState.userPlaylistsLoadError == nil {
                         Text("暂无歌单")
                             .foregroundStyle(CTColors.textSecondary(for: colorScheme))
                             .font(CTTypography.caption)
@@ -107,8 +108,12 @@ struct SidebarView: View {
                             .buttonStyle(.plain)
                         }
                     }
+                    if let error = appState.userPlaylistsLoadError {
+                        Button("重试加载歌单") { Task { await appState.loadUserPlaylists() } }
+                            .help(error)
+                    }
                 } else {
-                    Text("暂无歌单")
+                    Text("登录后同步歌单")
                         .foregroundStyle(CTColors.textSecondary(for: colorScheme))
                         .font(CTTypography.caption)
                 }
@@ -210,14 +215,10 @@ struct ToolbarView: View {
             AccountButton()
         }
         .padding(.horizontal, CTSpacing.lg)
-        .padding(.vertical, CTSpacing.md)
+        .padding(.vertical, CTSpacing.xs)
         .background(CTColors.background(for: colorScheme))
-        // ⌘F：切回被详情页盖住时先回顶层，否则用户看不到聚焦的输入框
         .onReceive(NotificationCenter.default.publisher(for: .cleartoneFocusSearch)) { _ in
-            if appState.currentPage.isDetail { appState.goBack() }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
-                isSearchFocused = true
-            }
+            if appState.currentPage != .search { isSearchFocused = true }
         }
     }
 }
@@ -236,6 +237,7 @@ struct SearchField: View {
                 .textFieldStyle(.plain)
                 .onSubmit {
                     guard !appState.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+                    appState.pendingToolbarSearch = appState.searchQuery
                     appState.switchToTopLevel(.search)
                 }
             if !appState.searchQuery.isEmpty {
@@ -247,7 +249,8 @@ struct SearchField: View {
                 .accessibilityLabel("清空搜索")
             }
         }
-        .padding(CTSpacing.md)
+        .padding(.horizontal, CTSpacing.md)
+        .padding(.vertical, CTSpacing.sm)
         .ctGlassSurface()
     }
 }
@@ -258,12 +261,12 @@ struct SearchField: View {
 struct AvatarView: View {
     let url: URL?
     var size: CGFloat = 28
-    @State private var image: NSImage?
+    @State private var loadedAvatar: (url: URL, image: NSImage)?
 
     var body: some View {
         Group {
-            if let image {
-                Image(nsImage: image)
+            if let loadedAvatar, loadedAvatar.url == url {
+                Image(nsImage: loadedAvatar.image)
                     .resizable()
                     .interpolation(.medium)
                     .scaledToFill()
@@ -277,7 +280,10 @@ struct AvatarView: View {
         .clipShape(Circle())
         .contentShape(Circle())
         .task(id: url) {
-            image = await CoverLoader.shared.avatar(url: url, pointSize: size)
+            guard let url else { return }
+            let image = await CoverLoader.shared.avatar(url: url, pointSize: size)
+            guard !Task.isCancelled else { return }
+            loadedAvatar = image.map { (url, $0) }
         }
     }
 }
@@ -303,13 +309,18 @@ struct AccountButton: View {
                 }
                 .menuStyle(.borderlessButton)
                 .menuIndicator(.hidden)
+                .frame(width: 36, height: 32)
                 .help(appState.account?.nickname ?? "")
+                .accessibilityLabel("账户")
+                .accessibilityValue(appState.account?.nickname ?? "")
             } else {
                 Button(action: { appState.isLoginPresented = true }) {
                     AvatarView(url: appState.account?.avatarURL, size: 28)
                 }
                 .buttonStyle(.plain)
+                .frame(width: 36, height: 32)
                 .help(L10n.Common.login)
+                .accessibilityLabel(L10n.Common.login)
             }
         }
         .sheet(isPresented: $appState.isLoginPresented) {
@@ -382,7 +393,7 @@ struct ContentView: View {
             case .discover:
                 DiscoverView()
             case .search:
-                SearchView()
+                SearchView(session: appState.desktopSearch, searchType: $appState.desktopSearchType)
             case .topList:
                 TopListView()
             case .radio:

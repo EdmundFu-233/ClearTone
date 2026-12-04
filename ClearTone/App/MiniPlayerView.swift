@@ -53,10 +53,13 @@ struct MiniPlayerView: View {
 
             // 控制
             HStack {
-                Button(action: { player.previous() }) {
-                    Image(systemName: "backward.fill")
+                observingPlaybackTime(player) { _ in
+                    Button(action: { player.previous() }) {
+                        Image(systemName: "backward.fill")
+                    }
+                    .disabled(!player.queue.hasPrevious && !player.canRestartCurrentSong)
+                    .accessibilityLabel(player.canRestartCurrentSong ? "从头播放" : L10n.Common.previous)
                 }
-                .disabled(!player.queue.hasPrevious)
 
                 Spacer()
 
@@ -64,6 +67,8 @@ struct MiniPlayerView: View {
                     Image(systemName: player.playbackState.isPlayIntentActive ? "pause.fill" : "play.fill")
                         .font(.title2)
                 }
+                .disabled(player.currentSong == nil)
+                .accessibilityLabel(player.playbackState.isPlayIntentActive ? L10n.Common.pause : L10n.Common.play)
 
                 Spacer()
 
@@ -71,6 +76,7 @@ struct MiniPlayerView: View {
                     Image(systemName: "forward.fill")
                 }
                 .disabled(!player.queue.hasNext)
+                .accessibilityLabel(L10n.Common.next)
             }
             .padding(.horizontal, CTSpacing.xl)
         }

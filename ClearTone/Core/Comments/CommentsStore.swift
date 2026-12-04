@@ -58,7 +58,19 @@ final class CommentsStore: ObservableObject {
 
     func reload() async {
         guard let song else { return }
-        await load(song: song, sort: sort)
+        guard sort == loadedSort else {
+            await load(song: song, sort: sort)
+            return
+        }
+        guard !isLoading else { return }
+        let token = UUID()
+        loadToken = token
+        isLoadingMore = false
+        isLoading = true
+        paginationError = nil
+        errorMessage = nil
+        defer { if loadToken == token { isLoading = false } }
+        await fetchPage(token: token, requestedPage: 1, reset: true)
     }
 
     func loadMore() async {
@@ -74,24 +86,28 @@ final class CommentsStore: ObservableObject {
         guard let song else { return }
         do {
             let result = try await provider.fetchComments(
-                songID: song.id, sort: loadedSort, page: requestedPage, pageSize: pageSize, cursor: cursor
+                songID: song.id, sort: loadedSort, page: requestedPage, pageSize: pageSize, cursor: reset ? nil : cursor
             )
             guard loadToken == token, !Task.isCancelled else { return }
             var seen = Set(reset ? [] : comments.map(\.id))
             let fresh = result.comments.filter { seen.insert($0.id).inserted }
-            if reset { comments = fresh }
-            else { comments.append(contentsOf: fresh) }
+            if reset {
+                likeTokens.removeAll()
+                pendingLikeIDs.removeAll()
+                comments = fresh
+            } else {
+                comments.append(contentsOf: fresh)
+            }
             page = requestedPage
             total = result.total
             // 缺游标或游标不前进时不能再次请求最新第一页。
             hasMore = result.hasMore && !result.comments.isEmpty
-                && (loadedSort != .newest || (result.nextCursor != nil && result.nextCursor != cursor))
+                && (loadedSort != .newest || (result.nextCursor != nil && (reset || result.nextCursor != cursor)))
             cursor = result.nextCursor
         } catch {
             guard loadToken == token, !Task.isCancelled else { return }
             if reset {
                 errorMessage = error.ctUserMessage
-                comments = []
             } else {
                 // 加载更多失败不该把已加载的内容也清掉
                 paginationError = error.ctUserMessage
@@ -101,14 +117,13 @@ final class CommentsStore: ObservableObject {
 
     /// 点赞/取消点赞。乐观更新 + 失败回滚。
     func toggleLike(_ comment: Comment) async {
-        guard let song, !pendingLikeIDs.contains(comment.id),
+        guard let song, !isLoading, !pendingLikeIDs.contains(comment.id),
               let index = comments.firstIndex(where: { $0.id == comment.id }) else { return }
-        let token = loadToken
         let writeToken = UUID()
         likeTokens[comment.id] = writeToken
         pendingLikeIDs.insert(comment.id)
         defer {
-            if loadToken == token, likeTokens[comment.id] == writeToken {
+            if likeTokens[comment.id] == writeToken {
                 likeTokens.removeValue(forKey: comment.id)
                 pendingLikeIDs.remove(comment.id)
             }
@@ -126,7 +141,7 @@ final class CommentsStore: ObservableObject {
             // 按 id 回滚，不能按 index：`load(song:)` 会把 comments 换成**另一首歌**的
             // 列表而长度仍然 ≥ index，于是下标合法、但那一行现在是别人的评论 ——
             // 表现为「打开 B 歌的评论，里面混进了 A 歌的一条评论」。
-            guard loadToken == token, likeTokens[comment.id] == writeToken,
+            guard likeTokens[comment.id] == writeToken,
                   let current = comments.firstIndex(where: { $0.id == previous.id }) else { return }
             comments[current] = previous
             likeError = error.ctUserMessage

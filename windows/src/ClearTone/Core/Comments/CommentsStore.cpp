@@ -58,10 +58,24 @@ Task<void> CommentsStore::loadAsync(
 
 Task<void> CommentsStore::reloadAsync(CancellationToken ct)
 {
-    if (!m_song.has_value()) co_return;
-    const Song song = *m_song;
-    const CommentSort sort = m_sort;
-    co_await loadAsync(song, sort, ct);
+    if (!m_song || m_isLoading) co_return;
+    if (m_sort != m_loadedSort) {
+        co_await loadAsync(*m_song, m_sort, ct);
+        co_return;
+    }
+    const int token = ++m_loadToken;
+    if (m_cts) m_cts->cancel();
+    m_cts = std::make_shared<LinkedCancellation>(ct, CancellationToken::none());
+    m_isLoading = true;
+    m_isLoadingMore = false;
+    m_errorMessage.reset();
+    m_paginationError.reset();
+    notifyChanged();
+    co_await fetchPageAsync(token, 1, true, m_cts->token());
+    if (m_loadToken == token) {
+        m_isLoading = false;
+        notifyChanged();
+    }
 }
 
 Task<void> CommentsStore::loadMoreAsync(CancellationToken ct)
@@ -87,7 +101,7 @@ Task<void> CommentsStore::fetchPageAsync(
     if (!m_song.has_value() || m_provider == nullptr) co_return;
     const QString songID = m_song->id;
     const CommentSort sort = m_loadedSort;
-    const std::optional<QString> cursor = m_cursor;
+    const std::optional<QString> cursor = reset ? std::nullopt : m_cursor;
     try {
         CommentPage result = co_await m_provider->fetchComments(
             songID, sort, requestedPage, pageSize, cursor, ct);
@@ -104,6 +118,8 @@ Task<void> CommentsStore::fetchPageAsync(
             }
         }
         if (reset) {
+            m_pendingLikeIDs.clear();
+            m_likeTokens.clear();
             m_comments = std::move(fresh);
         } else {
             m_comments.append(fresh);
@@ -119,7 +135,6 @@ Task<void> CommentsStore::fetchPageAsync(
         if (m_loadToken != token || ct.isCancellationRequested()) co_return;
         if (reset) {
             m_errorMessage = error.userFacingMessage();
-            m_comments.clear();
         } else {
             m_paginationError = error.userFacingMessage();
         }
@@ -128,7 +143,6 @@ Task<void> CommentsStore::fetchPageAsync(
         if (m_loadToken != token || ct.isCancellationRequested()) co_return;
         if (reset) {
             m_errorMessage = unknownUserMessage(error);
-            m_comments.clear();
         } else {
             m_paginationError = unknownUserMessage(error);
         }
@@ -138,13 +152,12 @@ Task<void> CommentsStore::fetchPageAsync(
 
 Task<void> CommentsStore::toggleLikeAsync(Comment comment, CancellationToken ct)
 {
-    if (!m_song.has_value() || m_pendingLikeIDs.contains(comment.id) || m_provider == nullptr) {
+    if (!m_song.has_value() || m_isLoading || m_pendingLikeIDs.contains(comment.id) || m_provider == nullptr) {
         co_return;
     }
     const int index = indexOfComment(comment.id);
     if (index < 0) co_return;
     const Song song = *m_song;
-    const int token = m_loadToken;
     const int writeToken = ++m_likeTokenSeed;
     m_likeTokens.insert(comment.id, writeToken);
     m_pendingLikeIDs.insert(comment.id);
@@ -159,7 +172,7 @@ Task<void> CommentsStore::toggleLikeAsync(Comment comment, CancellationToken ct)
     try {
         co_await m_provider->likeComment(song.id, comment.id, target, ct);
     } catch (const MusicException& error) {
-        if (m_loadToken == token && m_likeTokens.value(comment.id) == writeToken) {
+        if (m_likeTokens.value(comment.id) == writeToken) {
             const int currentIndex = indexOfComment(previous.id);
             if (currentIndex >= 0) {
                 m_comments[currentIndex] = previous;
@@ -171,7 +184,7 @@ Task<void> CommentsStore::toggleLikeAsync(Comment comment, CancellationToken ct)
             }
         }
     } catch (const std::exception& error) {
-        if (m_loadToken == token && m_likeTokens.value(comment.id) == writeToken) {
+        if (m_likeTokens.value(comment.id) == writeToken) {
             const int currentIndex = indexOfComment(previous.id);
             if (currentIndex >= 0) {
                 m_comments[currentIndex] = previous;
@@ -183,7 +196,7 @@ Task<void> CommentsStore::toggleLikeAsync(Comment comment, CancellationToken ct)
             }
         }
     }
-    if (m_loadToken == token && m_likeTokens.value(comment.id) == writeToken) {
+    if (m_likeTokens.value(comment.id) == writeToken) {
         m_likeTokens.remove(comment.id);
         m_pendingLikeIDs.remove(comment.id);
         notifyChanged();

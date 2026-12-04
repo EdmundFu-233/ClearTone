@@ -5,6 +5,7 @@
 #include "DesignSystem/CoverImageLoader.h"
 #include "DesignSystem/L10n.h"
 #include "DesignSystem/SmoothText.h"
+#include "DesignSystem/SmoothNavigationDelegate.h"
 #include "Features/Shared/PageFactory.h"
 #include "Features/Shared/UIComponents.h"
 #include "Playback/PlayerController.h"
@@ -14,13 +15,18 @@
 #include <QHBoxLayout>
 #include <QHideEvent>
 #include <QLabel>
+#include <QKeyEvent>
 #include <QListWidget>
 #include <QMenu>
 #include <QMetaObject>
+#include <QMessageBox>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
 #include <QPushButton>
+#include <QScrollBar>
+
+#include <algorithm>
 #include <QStyledItemDelegate>
 #include <QVBoxLayout>
 
@@ -37,14 +43,16 @@ QPushButton* makeGlyphButton(const QString& glyph, const QString& tip, QWidget* 
     button->setFlat(true);
     button->setCursor(Qt::PointingHandCursor);
     button->setToolTip(tip);
+    button->setAccessibleName(tip);
     button->setFixedSize(28, 28);
     button->setStyleSheet(QStringLiteral(
         "QPushButton { background: transparent; border: none; color: %1; font-size: %2px;"
         " font-family: 'lucide'; }"
-        "QPushButton:hover { background: %3; border-radius: 6px; }")
+        "QPushButton:hover { background: %3; border-radius: 6px; }"
+        "QPushButton:focus { border: 2px solid %4; border-radius: 6px; }")
                               .arg(CTColors::textPrimary().name())
                               .arg(size)
-                              .arg(CTColors::overlay().name()));
+                              .arg(CTColors::overlay().name(), CTColors::focus().name()));
     return button;
 }
 
@@ -54,6 +62,47 @@ QRect removeButtonRect(const QRect& rowRect)
     return QRect(rowRect.right() - margin - 28 + 1,
         rowRect.top() + (rowRect.height() - 28) / 2, 28, 28);
 }
+
+class QueueList final : public ui::ActionListWidget {
+public:
+    using ActionListWidget::ActionListWidget;
+
+protected:
+    void keyPressEvent(QKeyEvent* event) override
+    {
+        if (event->key() == Qt::Key_Delete && event->modifiers() == Qt::NoModifier && currentItem()) {
+            event->accept();
+            if (!event->isAutoRepeat())
+                PlayerController::shared().removeFromQueue(currentItem()->data(Qt::UserRole).toUuid());
+            return;
+        }
+        ActionListWidget::keyPressEvent(event);
+    }
+
+    void mouseDoubleClickEvent(QMouseEvent* event) override
+    {
+        const auto index = indexAt(event->position().toPoint());
+        if (index.isValid() && removeButtonRect(visualRect(index)).contains(event->position().toPoint())) {
+            m_ignoreRelease = true;
+            event->accept();
+            return;
+        }
+        ActionListWidget::mouseDoubleClickEvent(event);
+    }
+
+    void mouseReleaseEvent(QMouseEvent* event) override
+    {
+        if (m_ignoreRelease) {
+            m_ignoreRelease = false;
+            event->accept();
+            return;
+        }
+        ActionListWidget::mouseReleaseEvent(event);
+    }
+
+private:
+    bool m_ignoreRelease = false;
+};
 
 class QueueRowDelegate final : public QStyledItemDelegate {
 public:
@@ -70,6 +119,7 @@ public:
         const int row = index.row();
         if (row < 0 || row >= items.size()) return;
         const QueueItem& item = items.at(row);
+        if (item.id != index.data(Qt::UserRole).toUuid()) return;
         const QueueItem* current = PlayerController::shared().queue().currentItem();
         const bool isCurrent = current != nullptr && current->id == item.id;
 
@@ -78,13 +128,16 @@ public:
         painter->setRenderHint(QPainter::TextAntialiasing, true);
 
         const QRect rowRect = option.rect;
-        if (option.state.testFlag(QStyle::State_Selected)
-            || option.state.testFlag(QStyle::State_MouseOver)) {
-            painter->fillRect(rowRect, CTColors::overlay());
-        }
+        ui::paintListRow(painter, option);
 
         const int spacing = static_cast<int>(CTSpacing::Sm);
-        int left = rowRect.left() + spacing;
+        int left = rowRect.left() + spacing + 4;
+        if (isCurrent) {
+            painter->setFont(option.font);
+            painter->setPen(ui::rowTextColor(option, CTColors::accent()));
+            painter->drawText(QRect(left, rowRect.top(), 18, rowRect.height()), Qt::AlignCenter, QStringLiteral("▶"));
+        }
+        left += 22;
         const int coverSide = 36;
         const QRectF coverRect(left, rowRect.top() + (rowRect.height() - coverSide) / 2.0,
             coverSide, coverSide);
@@ -109,7 +162,7 @@ public:
                     QSizeF(target.width() / scale, target.height() / scale));
                 painter->drawPixmap(coverRect, pixmap, sourceRect);
             } else {
-                painter->setPen(CTColors::textSecondary());
+                painter->setPen(ui::rowTextColor(option, CTColors::textSecondary()));
                 painter->setFont(option.font);
                 painter->drawText(coverRect, Qt::AlignCenter, QStringLiteral("♪"));
             }
@@ -121,7 +174,7 @@ public:
             QFont iconFont(QStringLiteral("lucide"));
             iconFont.setPixelSize(12);
             painter->setFont(iconFont);
-            painter->setPen(CTColors::textSecondary());
+            painter->setPen(ui::rowTextColor(option, CTColors::textSecondary()));
             painter->drawText(removeRect, Qt::AlignCenter, QStringLiteral("\uE1B1"));
         }
 
@@ -131,12 +184,11 @@ public:
         const QRect durationRect(removeRect.left() - spacing - durationWidth, rowRect.top(),
             durationWidth, rowRect.height());
         ui::drawSmoothText(painter, durationRect, durationText, option.font,
-            CTColors::textSecondary(), Qt::AlignRight | Qt::AlignVCenter);
+            ui::rowTextColor(option, CTColors::textSecondary()), Qt::AlignRight | Qt::AlignVCenter);
 
         const int textWidth = qMax(0, durationRect.left() - spacing - left);
         if (textWidth > 0) {
             QFont titleFont = option.font;
-            titleFont.setPixelSize(static_cast<int>(CTTypography::Body));
             titleFont.setWeight(isCurrent ? QFont::DemiBold : QFont::Normal);
             const QFontMetrics titleMetrics(titleFont);
             const int totalHeight = titleMetrics.height() + 2 + metrics.height();
@@ -144,13 +196,13 @@ public:
 
             ui::drawSmoothText(painter, QRect(left, textTop, textWidth, titleMetrics.height()),
                 titleMetrics.elidedText(item.song.title, Qt::ElideRight, textWidth), titleFont,
-                isCurrent ? CTColors::accent() : CTColors::textPrimary(),
+                ui::rowTextColor(option, isCurrent ? CTColors::accent() : CTColors::textPrimary()),
                 Qt::AlignLeft | Qt::AlignVCenter);
 
             ui::drawSmoothText(painter,
                 QRect(left, textTop + titleMetrics.height() + 2, textWidth, metrics.height()),
                 metrics.elidedText(item.song.artistNames(), Qt::ElideRight, textWidth), option.font,
-                CTColors::textSecondary(), Qt::AlignLeft | Qt::AlignVCenter);
+                ui::rowTextColor(option, CTColors::textSecondary()), Qt::AlignLeft | Qt::AlignVCenter);
         }
 
         painter->restore();
@@ -162,14 +214,10 @@ public:
         if (event->type() == QEvent::MouseButtonRelease) {
             auto* mouse = static_cast<QMouseEvent*>(event);
             if (mouse->button() == Qt::LeftButton
-                && removeButtonRect(option.rect).contains(mouse->pos())) {
-                const QList<QueueItem>& items = PlayerController::shared().queue().items;
-                const int row = index.row();
-                if (row >= 0 && row < items.size()) {
-                    const QUuid id = items.at(row).id;
-                    PlayerController::shared().removeFromQueue(id);
-                    return true;
-                }
+                && removeButtonRect(option.rect).contains(mouse->position().toPoint())) {
+                const QUuid id = index.data(Qt::UserRole).toUuid();
+                if (!id.isNull()) PlayerController::shared().removeFromQueue(id);
+                return true;
             }
         }
         return QStyledItemDelegate::editorEvent(event, model, option, index);
@@ -195,15 +243,23 @@ QueuePanelView::QueuePanelView(QWidget* parent)
     auto* header = new QWidget(this);
     auto* headerLayout = new QHBoxLayout(header);
     headerLayout->setContentsMargins(CTSpacing::Lg, CTSpacing::Sm, CTSpacing::Lg, CTSpacing::Sm);
+    auto* heading = new QVBoxLayout();
+    heading->setSpacing(2);
+    heading->addWidget(ui::titleLabel(L10n::Common::Queue, 16, true));
     m_countText = ui::secondaryLabel(QString());
-    headerLayout->addWidget(m_countText);
+    heading->addWidget(m_countText);
+    headerLayout->addLayout(heading);
     headerLayout->addStretch(1);
-    auto* clear = makeGlyphButton(QStringLiteral("\uE18D"), QStringLiteral("清空队列"), header, 14);
-    connect(clear, &QPushButton::clicked, this, [] { PlayerController::shared().clearQueue(); });
-    headerLayout->addWidget(clear);
-    auto* close = makeGlyphButton(QStringLiteral("\uE1B1"), L10n::Common::Close, header, 14);
+    m_clear = ui::ghostButton(QStringLiteral("清空…"));
+    m_clear->setAccessibleName(QStringLiteral("清空队列"));
+    m_clear->setObjectName(QStringLiteral("ctQueueClear"));
+    connect(m_clear, &QPushButton::clicked, this, &QueuePanelView::confirmClear);
+    headerLayout->addWidget(m_clear);
+    auto* close = makeGlyphButton(QStringLiteral("\uE1B1"), QStringLiteral("关闭队列"), header, 14);
+    close->setObjectName(QStringLiteral("ctQueueClose"));
     connect(close, &QPushButton::clicked, this, [] { AppState::shared().setShowQueue(false); });
     headerLayout->addWidget(close);
+    setFocusProxy(close);
     root->addWidget(header);
 
     auto* body = new QWidget(this);
@@ -211,7 +267,10 @@ QueuePanelView::QueuePanelView(QWidget* parent)
     bodyLayout->setContentsMargins(0, 0, 0, 0);
     bodyLayout->setSpacing(0);
 
-    m_list = new QListWidget(body);
+    m_list = new QueueList(body);
+    m_list->setAccessibleName(QStringLiteral("播放队列曲目"));
+    m_list->setObjectName(QStringLiteral("ctQueueTracks"));
+    m_list->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     m_list->setFrameShape(QFrame::NoFrame);
     m_list->setUniformItemSizes(true);
     m_list->setSelectionMode(QAbstractItemView::SingleSelection);
@@ -220,16 +279,12 @@ QueuePanelView::QueuePanelView(QWidget* parent)
     m_list->setItemDelegate(new QueueRowDelegate(this));
     m_list->setStyleSheet(QStringLiteral("QListWidget { background: transparent; border: none; }"
                                          "QListWidget::item { border: none; }"));
-    connect(m_list, &QListWidget::itemDoubleClicked, this,
+    connect(static_cast<QueueList*>(m_list), &QueueList::rowInvoked, this,
         [this](QListWidgetItem* item) { activateRow(m_list->row(item)); });
     connect(m_list, &QListWidget::customContextMenuRequested, this,
         [this](const QPoint& position) { showContextMenu(position); });
-    connect(m_list, &QListWidget::itemClicked, this, [this](QListWidgetItem* item) {
-        if (m_syncing || item == nullptr) return;
-        const int row = m_list->row(item);
-        const QList<QueueItem>& items = PlayerController::shared().queue().items;
-        if (row < 0 || row >= items.size()) return;
-        PlayerController::shared().jumpTo(items.at(row).id);
+    connect(m_list, &QListWidget::currentItemChanged, this, [this](QListWidgetItem* item) {
+        if (item) m_selectedID = item->data(Qt::UserRole).toUuid();
     });
     bodyLayout->addWidget(m_list);
 
@@ -257,7 +312,7 @@ void QueuePanelView::showEvent(QShowEvent* event)
     if (m_dirtyWhileHidden) {
         refresh();
     } else {
-        updateSelectionOnly();
+        refreshRowStates();
     }
 }
 
@@ -330,93 +385,145 @@ void QueuePanelView::scheduleRefresh(bool structureChanged)
             if (rebuildAll) {
                 refresh();
             } else {
-                updateSelectionOnly();
+                refreshRowStates();
             }
         },
         Qt::QueuedConnection);
 }
 
+int QueuePanelView::rowHeight() const
+{
+    return qMax(52, 2 * m_list->fontMetrics().height() + 14);
+}
+
+void QueuePanelView::changeEvent(QEvent* event)
+{
+    QWidget::changeEvent(event);
+    if (event->type() == QEvent::FontChange && m_list) {
+        for (int i = 0; i < m_list->count(); ++i) m_list->item(i)->setSizeHint(QSize(0, rowHeight()));
+    }
+}
+
+void QueuePanelView::confirmClear()
+{
+    auto& player = PlayerController::shared();
+    if (player.queue().items.isEmpty()) return;
+    auto* box = new QMessageBox(QMessageBox::Warning, QStringLiteral("清空播放队列？"),
+        QStringLiteral("将移除队列中的 %1 首歌曲，并停止播放。").arg(player.queue().items.size()),
+        QMessageBox::NoButton, this);
+    box->setObjectName(QStringLiteral("ctConfirmClearQueue"));
+    box->setAttribute(Qt::WA_DeleteOnClose);
+    box->setWindowModality(Qt::WindowModal);
+    auto* cancel = box->addButton(QStringLiteral("取消"), QMessageBox::RejectRole);
+    auto* clear = box->addButton(QStringLiteral("清空队列"), QMessageBox::DestructiveRole);
+    box->setDefaultButton(cancel);
+    box->setEscapeButton(cancel);
+    connect(box, &QMessageBox::finished, this, [this, box, clear] {
+        if (box->clickedButton() == clear && !PlayerController::shared().queue().items.isEmpty()) {
+            PlayerController::shared().clearQueue();
+        }
+        QMetaObject::invokeMethod(this, [this] {
+            if (isVisible()) {
+                if (m_clear->isEnabled()) m_clear->setFocus();
+                else setFocus();
+            }
+        }, Qt::QueuedConnection);
+    });
+    box->open();
+}
+
 void QueuePanelView::refresh()
 {
     m_dirtyWhileHidden = false;
-    PlayerController& player = PlayerController::shared();
-    const QList<QueueItem>& items = player.queue().items;
+    const auto& queue = PlayerController::shared().queue();
+    const auto& items = queue.items;
     m_countText->setText(QStringLiteral("%1 首").arg(items.size()));
+    m_clear->setEnabled(!items.isEmpty());
     m_emptyText->setVisible(items.isEmpty());
+    const bool hadFocus = m_list->hasFocus();
     m_list->setVisible(!items.isEmpty());
 
-    m_syncing = true;
+    const int previousRow = m_list->currentRow();
+    const int previousScroll = m_list->verticalScrollBar()->value();
+    const QUuid selectedID = m_selectedID;
     m_list->clear();
-    const QUuid currentID = player.queue().currentItem() != nullptr
-        ? player.queue().currentItem()->id
-        : QUuid();
-    for (int i = 0; i < items.size(); ++i) {
-        const QueueItem& item = items.at(i);
-        auto* rowItem = new QListWidgetItem(m_list);
-        rowItem->setSizeHint(QSize(0, 52));
-        rowItem->setToolTip(QStringLiteral("%1 — %2").arg(item.song.title, item.song.artistNames()));
-        if (item.id == currentID) m_list->setCurrentItem(rowItem);
+    QListWidgetItem* selected = nullptr;
+    QListWidgetItem* playing = nullptr;
+    for (const auto& item : items) {
+        auto* row = new QListWidgetItem(m_list);
+        row->setSizeHint(QSize(0, rowHeight()));
+        row->setData(Qt::UserRole, item.id);
+        row->setText(QStringLiteral("%1 — %2").arg(item.song.title, item.song.artistNames()));
+        if (item.id == selectedID) selected = row;
+        if (queue.currentItem() && item.id == queue.currentItem()->id) playing = row;
     }
-    m_syncing = false;
-    if (m_list->viewport()) m_list->viewport()->update();
+    if (selected) m_list->setCurrentItem(selected);
+    else if (hadFocus && !items.isEmpty()) m_list->setCurrentRow(qBound(0, previousRow, m_list->count() - 1));
+    else if (playing) m_list->setCurrentItem(playing);
+    if (hadFocus && items.isEmpty()) setFocus();
+    if (previousRow >= 0) m_list->verticalScrollBar()->setValue(previousScroll);
+    refreshRowStates();
 }
 
-void QueuePanelView::updateSelectionOnly()
+void QueuePanelView::refreshRowStates()
 {
-    PlayerController& player = PlayerController::shared();
-    const QList<QueueItem>& items = player.queue().items;
-    if (m_list->count() != items.size()) {
+    const auto& queue = PlayerController::shared().queue();
+    if (m_list->count() != queue.items.size()) {
         refresh();
         return;
     }
-    m_syncing = true;
-    const QUuid currentID = player.queue().currentItem() != nullptr
-        ? player.queue().currentItem()->id
-        : QUuid();
-    for (int i = 0; i < items.size(); ++i) {
-        if (items.at(i).id == currentID) {
-            m_list->setCurrentRow(i);
-            break;
-        }
+    for (int i = 0; i < m_list->count(); ++i) {
+        auto* row = m_list->item(i);
+        const auto& item = queue.items.at(i);
+        QStringList status;
+        if (queue.currentItem() && item.id == queue.currentItem()->id) status << QStringLiteral("当前曲目");
+        if (!item.song.isPlayable) status << item.song.unavailableReason.value_or(QStringLiteral("不可播放"));
+        const QString description = status.join(QStringLiteral("，"));
+        const QString name = description.isEmpty() ? row->text() : row->text() + QStringLiteral(" · ") + description;
+        row->setData(Qt::AccessibleTextRole, name);
+        row->setData(Qt::AccessibleDescriptionRole, description);
+        row->setToolTip(name);
     }
-    m_syncing = false;
-    if (m_list->viewport()) m_list->viewport()->update();
+    m_list->viewport()->update();
 }
 
 void QueuePanelView::activateRow(int row)
 {
-    const QList<QueueItem>& items = PlayerController::shared().queue().items;
-    if (row < 0 || row >= items.size()) return;
-    PlayerController::shared().jumpTo(items.at(row).id);
+    const auto* item = m_list->item(row);
+    if (!item) return;
+    const auto& items = PlayerController::shared().queue().items;
+    const auto id = item->data(Qt::UserRole).toUuid();
+    const auto match = std::find_if(items.begin(), items.end(), [id](const QueueItem& entry) { return entry.id == id; });
+    if (match != items.end() && match->song.isPlayable) PlayerController::shared().jumpTo(id);
 }
 
 void QueuePanelView::showContextMenu(const QPoint& position)
 {
     QListWidgetItem* item = m_list->itemAt(position);
     if (item == nullptr) return;
-    const int row = m_list->row(item);
-    const QList<QueueItem> items = PlayerController::shared().queue().items;
-    if (row < 0 || row >= items.size()) return;
-    const QueueItem entry = items.at(row);
+    const QUuid id = item->data(Qt::UserRole).toUuid();
+    const auto& items = PlayerController::shared().queue().items;
+    const auto entry = std::find_if(items.begin(), items.end(), [id](const QueueItem& row) { return row.id == id; });
+    if (entry == items.end()) return;
 
     QMenu menu(this);
-    menu.addAction(QStringLiteral("立即播放"), [id = entry.id] {
+    menu.addAction(QStringLiteral("立即播放"), [id] {
         PlayerController::shared().jumpTo(id);
-    });
-    menu.addAction(QStringLiteral("上移"), [this, row] { moveItem(row, -1); });
-    menu.addAction(QStringLiteral("下移"), [this, row] { moveItem(row, 1); });
-    menu.addAction(QStringLiteral("从队列移除"), [id = entry.id] {
-        PlayerController::shared().removeFromQueue(id);
-    });
+    })->setEnabled(entry->song.isPlayable);
+    menu.addAction(QStringLiteral("上移"), [this, id] { moveItem(id, -1); })->setEnabled(entry != items.begin());
+    menu.addAction(QStringLiteral("下移"), [this, id] { moveItem(id, 1); })->setEnabled(entry + 1 != items.end());
+    menu.addAction(QStringLiteral("从队列移除"), [id] { PlayerController::shared().removeFromQueue(id); });
     menu.exec(m_list->viewport()->mapToGlobal(position));
 }
 
-void QueuePanelView::moveItem(int row, int delta)
+void QueuePanelView::moveItem(const QUuid& id, int delta)
 {
-    const QList<QueueItem>& items = PlayerController::shared().queue().items;
+    const auto& items = PlayerController::shared().queue().items;
+    const auto entry = std::find_if(items.begin(), items.end(), [id](const QueueItem& row) { return row.id == id; });
+    if (entry == items.end()) return;
+    const int row = static_cast<int>(entry - items.begin());
     const int target = row + delta;
-    if (row < 0 || row >= items.size() || target < 0 || target >= items.size()) return;
-    PlayerController::shared().moveQueueItems(row, target);
+    if (target >= 0 && target < items.size()) PlayerController::shared().moveQueueItems(row, target);
 }
 
 CT_REGISTER_OVERLAY(OverlayKind::Queue, QueuePanelView);

@@ -20,6 +20,7 @@ protected:
     void paintEvent(QPaintEvent* event) override;
     void showEvent(QShowEvent* event) override;
     void hideEvent(QHideEvent* event) override;
+    void changeEvent(QEvent* event) override;
 
 private:
     void drawBlob(QPainter& painter, const QColor& color, double cx, double cy, double radius) const;

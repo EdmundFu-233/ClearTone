@@ -102,6 +102,9 @@ public:
     int likesVersion() const { return m_likesVersion; }
     const QList<Playlist>& userPlaylists() const { return m_userPlaylists; }
     bool isLoadingUserPlaylists() const { return m_isLoadingUserPlaylists; }
+    const QString& userPlaylistsLoadError() const { return m_userPlaylistsLoadError; }
+    bool isLoadingLikedSongs() const { return m_isLoadingLikedSongs; }
+    const QString& likedSongsLoadError() const { return m_likedSongsLoadError; }
 
     bool needsReLogin() const { return m_needsReLogin; }
     void setNeedsReLogin(bool value);
@@ -140,6 +143,10 @@ public:
 private:
     void handleSessionExpired();
     void clearSession(bool clearLikedCache);
+    void resetAccountLibrary();
+    bool ownsLibraryCache() const;
+    bool claimLibraryCache();
+    void persistUserPlaylists();
     void applyLikedSongs(const QList<Song>& songs, const std::optional<QStringList>& ids);
     void updateLikedID(const QString& songID, bool isLiked);
     void notifyChanged();
@@ -167,7 +174,11 @@ private:
     int m_likesVersion = 0;
     QList<Playlist> m_userPlaylists;
     bool m_isLoadingUserPlaylists = false;
-    QUuid m_userPlaylistsToken;
+    QString m_userPlaylistsLoadError;
+    bool m_isLoadingLikedSongs = false;
+    QString m_likedSongsLoadError;
+    int m_likedWriteRevision = 0;
+    int m_playlistWriteRevision = 0;
     bool m_needsReLogin = false;
     bool m_isLoginPresented = false;
     QSet<QString> m_likedIDs;

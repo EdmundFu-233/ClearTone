@@ -839,21 +839,18 @@ public final class PlayerController: ObservableObject {
         play(song: item.song)
     }
 
-    public func previous() {
-        // 只有「播放器上确实挂着 item」时才应用“超过 3 秒回到开头”，
-        // 否则重启后恢复的暂停态按上一首处理；
-        // 换歌加载窗口内（实例复用、item 已摘除）currentTime 还是上一首的，
-        // 此时必须按上一首处理，不能被 seek(0) 吃掉。
-        //
-        // 已结束或失败时，上一首直接移动队列。
+    /// The previous command can restart the current item even at the first queue position.
+    var canRestartCurrentSong: Bool {
         switch playbackState {
-        case .idle, .failed:
-            break
-        default:
-            if player?.currentItem != nil, currentTime > 3 {
-                seek(to: 0)
-                return
-            }
+        case .idle, .failed, .ended: false
+        default: player?.currentItem != nil && currentTime > 3
+        }
+    }
+
+    public func previous() {
+        if canRestartCurrentSong {
+            seek(to: 0)
+            return
         }
         guard let item = queue.previous() else { return }
         play(song: item.song)

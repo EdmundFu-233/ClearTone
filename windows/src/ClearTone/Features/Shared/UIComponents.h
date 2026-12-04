@@ -1,5 +1,8 @@
 #pragma once
 
+#include <QListWidget>
+#include <QPushButton>
+
 #include "Core/Async.h"
 #include "Core/Models/MusicModels.h"
 #include "DesignSystem/CTTheme.h"
@@ -75,13 +78,25 @@ class CardButton : public QFrame {
 public:
     explicit CardButton(QWidget* parent = nullptr);
     std::function<void()> onClicked;
+    void activate();
     void setHighlighted(bool highlighted);
 
 protected:
     void keyPressEvent(QKeyEvent* event) override;
     void mouseReleaseEvent(QMouseEvent* event) override;
-    void enterEvent(QEnterEvent* event) override;
-    void leaveEvent(QEvent* event) override;
+};
+
+class ActionListWidget : public QListWidget {
+    Q_OBJECT
+
+public:
+    explicit ActionListWidget(QWidget* parent = nullptr);
+
+signals:
+    void rowInvoked(QListWidgetItem* item);
+
+protected:
+    void keyPressEvent(QKeyEvent* event) override;
 };
 
 QWidget* playlistCard(const Playlist& playlist, std::function<void(const Playlist&)> onClick, double width = 160);
@@ -107,12 +122,13 @@ public:
     QListWidget* listWidget() const { return m_list; }
 
     bool showIndex() const { return m_showIndex; }
-    int rowHeight() const { return m_rowHeight; }
+    int rowHeight() const;
     const QString& emptyText() const { return m_emptyText; }
     QPixmap coverPixmapFor(const QString& url);
 
 protected:
     void hideEvent(QHideEvent* event) override;
+    void changeEvent(QEvent* event) override;
 
 private:
     static Task<void> fetchCoverAsync(QPointer<SongListView> self, QString url, quint64 generation,
@@ -123,7 +139,7 @@ private:
     void showContextMenu(const QPoint& position);
     void activateRow(int row);
 
-    QListWidget* m_list = nullptr;
+    ui::ActionListWidget* m_list = nullptr;
     QList<Song> m_songs;
     bool m_showIndex = true;
     int m_rowHeight = 64;
@@ -135,6 +151,7 @@ private:
     int m_appObserver = 0;
     int m_stateObserver = 0;
     int m_songObserver = 0;
+    std::optional<Song> m_lastCurrentSong;
 };
 
 } // namespace ct

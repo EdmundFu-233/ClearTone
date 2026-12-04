@@ -1,5 +1,7 @@
 #include <QtTest>
+#include <QAccessible>
 #include <QComboBox>
+#include <QMessageBox>
 #include <QDir>
 #include <QFontDatabase>
 #include <QLineEdit>
@@ -7,6 +9,7 @@
 #include <QListWidget>
 #include <QRawFont>
 #include <QScrollArea>
+#include <QScrollBar>
 #include <QSlider>
 #include <QStackedWidget>
 #include <QStyleFactory>
@@ -20,6 +23,9 @@
 #include "Features/Shared/PageFactory.h"
 #include "Features/Shared/UIComponents.h"
 #include "MainWindow.h"
+#include "Playback/PlayerController.h"
+
+#include <cmath>
 
 using namespace ct;
 
@@ -60,14 +66,12 @@ private slots:
         }
         QVERIFY(!CTTheme::icon(page::glyph(Page::Search)).isNull());
     }
-    void customChromeAndAccountKeepTheirLayout()
+    void systemFrameAndAccountKeepTheirLayout()
     {
-#ifdef Q_OS_WIN
-        QVERIFY(m_window->windowFlags().testFlag(Qt::FramelessWindowHint));
-        auto* title = m_window->findChild<QWidget*>(QStringLiteral("ctTitleBar"));
-        QVERIFY(title);
-        QCOMPARE(title->height(), 36);
-#endif
+        QVERIFY(!m_window->windowFlags().testFlag(Qt::FramelessWindowHint));
+        QVERIFY(m_window->windowFlags().testFlag(Qt::WindowSystemMenuHint));
+        m_window->resize(900, 560);
+        QTest::qWait(20);
         auto* avatar = m_window->findChild<CoverImage*>(QStringLiteral("ctAccountAvatar"));
         QVERIFY(avatar);
         QCOMPARE(avatar->size(), QSize(38, 38));
@@ -198,6 +202,12 @@ private slots:
         QTest::keyClick(&card, Qt::Key_Return);
         QTest::keyClick(&card, Qt::Key_Space);
         QCOMPARE(clicks, 2);
+        auto* accessible = QAccessible::queryAccessibleInterface(&card);
+        QVERIFY(accessible);
+        QCOMPARE(accessible->role(), QAccessible::Button);
+        QVERIFY(accessible->actionInterface());
+        accessible->actionInterface()->doAction(QAccessibleActionInterface::pressAction());
+        QCOMPARE(clicks, 3);
     }
     void playerBarFitsAtMinimumWindowSize()
     {
@@ -248,6 +258,9 @@ private slots:
         auto* stack = m_window->findChild<QStackedWidget*>();
         auto* edit = stack->currentWidget()->findChild<QLineEdit*>();
         QVERIFY(edit);
+        auto* assist = stack->currentWidget()->findChild<QScrollArea*>(QStringLiteral("ctSearchAssist"));
+        QVERIFY(assist);
+        edit->setFocus();
         edit->setText(QStringLiteral("未提交的搜索词"));
         for (auto mode : {CTThemeMode::Dark, CTThemeMode::Light, CTThemeMode::Dark}) {
             CTTheme::apply(mode);
@@ -256,6 +269,7 @@ private slots:
             QCOMPARE(qApp->palette().color(QPalette::Window), CTColors::background());
             QCOMPARE(edit->text(), QStringLiteral("未提交的搜索词"));
             QVERIFY(stack->currentWidget()->styleSheet().contains(CTColors::background().name()));
+            QTRY_VERIFY(assist->isVisible() && assist->height() > 40 && assist->height() < 140);
             capture(mode == CTThemeMode::Dark ? QStringLiteral("search-900-dark") : QStringLiteral("search-900-light"), m_window.get());
         }
     }
@@ -289,6 +303,206 @@ private slots:
         const QRect last = list.listWidget()->visualItemRect(list.listWidget()->item(songs.size() - 1));
         QVERIFY(list.listWidget()->viewport()->rect().contains(last));
     }
+    void selectedNavigationPaintsReadableTextAndVisibleFocus()
+    {
+        auto* navigation = m_window->findChild<QListWidget*>(QStringLiteral("ctNavigation"));
+        QVERIFY(navigation);
+        m_window->resize(900, 560);
+        AppState::shared().switchToTopLevel(Page::Search);
+        m_window->activateWindow();
+        navigation->setFocus(Qt::TabFocusReason);
+        auto luminance = [](const QColor& color) {
+            auto channel = [](double value) { return value <= 0.04045 ? value / 12.92 : std::pow((value + 0.055) / 1.055, 2.4); };
+            return 0.2126 * channel(color.redF()) + 0.7152 * channel(color.greenF()) + 0.0722 * channel(color.blueF());
+        };
+        for (auto mode : {CTThemeMode::Light, CTThemeMode::Dark}) {
+            CTTheme::apply(mode);
+            QCoreApplication::processEvents();
+            const auto group = navigation->isActiveWindow() ? QPalette::Active : QPalette::Inactive;
+            const QColor background = navigation->palette().color(group, QPalette::Highlight);
+            const QColor foreground = navigation->palette().color(group, QPalette::HighlightedText);
+            const double a = luminance(background);
+            const double b = luminance(foreground);
+            QVERIFY((qMax(a, b) + 0.05) / (qMin(a, b) + 0.05) >= 4.5);
+            const auto image = navigation->viewport()->grab().toImage();
+            const auto row = navigation->visualItemRect(navigation->currentItem());
+            const qreal scale = image.devicePixelRatio();
+            auto pixel = [&](int x, int y) { return image.pixelColor(qRound(x * scale), qRound(y * scale)); };
+            QCOMPARE(pixel(row.right() - 12, row.center().y()), background);
+            QCOMPARE(pixel(row.left() + 6, row.center().y()), foreground);
+            // The frame uses the same foreground and stays distinct from the inset marker.
+            if (navigation->hasFocus()) QCOMPARE(pixel(row.center().x(), row.top() + 2), foreground);
+            capture(mode == CTThemeMode::Dark ? QStringLiteral("navigation-dark-focus-900")
+                                              : QStringLiteral("navigation-light-focus-900"), m_window.get());
+        }
+        CTTheme::apply(CTThemeMode::Light);
+    }
+
+    void compactNavigationKeepsPageAndSearchDraft()
+    {
+        AppState::shared().switchToTopLevel(Page::Search);
+        auto* stack = m_window->findChild<QStackedWidget*>();
+        auto* page = stack->currentWidget();
+        auto* edit = page->findChild<QLineEdit*>();
+        auto* search = m_window->findChild<QPushButton*>(QStringLiteral("ctGlobalSearch"));
+        auto* sidebar = m_window->findChild<QWidget*>(QStringLiteral("ctSidebar"));
+        auto* menu = m_window->findChild<QPushButton*>(QStringLiteral("ctNavigationMenu"));
+        auto* more = m_window->findChild<QPushButton*>(QStringLiteral("ctPlayerMore"));
+        auto* bar = m_window->findChild<QWidget*>(QStringLiteral("ctPlayerBar"));
+        QVERIFY(edit && search && sidebar && menu && more && bar);
+        edit->setText(QStringLiteral("未提交的测试草稿"));
+        for (auto width : {1440, 1200, 900, 720, 640, 500}) {
+            m_window->resize(width, 560);
+            QTest::qWait(15);
+            QCOMPARE(m_window->width(), width);
+            QCOMPARE(stack->currentWidget(), page);
+            QCOMPARE(edit->text(), QStringLiteral("未提交的测试草稿"));
+            QCOMPARE(sidebar->isVisible(), width >= 650);
+            QCOMPARE(menu->isVisible(), width < 820);
+            QVERIFY(!search->isVisible());
+            QVERIFY(more->isVisible());
+            for (auto* button : bar->findChildren<QPushButton*>()) {
+                if (button->isVisible())
+                    QVERIFY2(bar->rect().contains(QRect(button->mapTo(bar, QPoint()), button->size())), qPrintable(button->toolTip()));
+            }
+            if (width <= 640) capture(QStringLiteral("search-%1").arg(width), m_window.get());
+        }
+        edit->setFocus();
+        QTest::keyClick(edit, Qt::Key_A, Qt::ControlModifier);
+        QTest::keyClick(edit, Qt::Key_Backspace);
+        QVERIFY(edit->text().isEmpty());
+
+        QFont larger = QApplication::font();
+        if (larger.pointSizeF() > 0) larger.setPointSizeF(larger.pointSizeF() * 1.5);
+        else larger.setPixelSize(qRound(larger.pixelSize() * 1.5));
+        const QFont original = QApplication::font();
+        QApplication::setFont(larger);
+        QTest::qWait(15);
+        auto* play = m_window->findChild<QPushButton*>(QStringLiteral("ctPrimaryPlay"));
+        QVERIFY(bar->rect().contains(QRect(play->mapTo(bar, QPoint()), play->size())));
+        QApplication::setFont(original);
+        m_window->resize(900, 560);
+    }
+
+    void queueConfirmationActivationAndFocusUseEntryIdentity()
+    {
+        auto& app = AppState::shared();
+        auto& player = PlayerController::shared();
+        player.clearQueue();
+        m_window->resize(500, 560);
+        m_window->activateWindow();
+        auto* overlay = m_window->findChild<QWidget*>(QStringLiteral("ctQueueOverlay"));
+        auto* list = overlay->findChild<QListWidget*>(QStringLiteral("ctQueueTracks"));
+        auto* clear = overlay->findChild<QPushButton*>(QStringLiteral("ctQueueClear"));
+        auto* close = overlay->findChild<QPushButton*>(QStringLiteral("ctQueueClose"));
+        QVERIFY(list && clear && close);
+        app.setShowQueue(true);
+        QVERIFY(!clear->isEnabled());
+        QVERIFY(!clear->geometry().intersects(close->geometry()));
+        QCOMPARE(overlay->findChildren<QPushButton*>().size(), 2);
+
+        Song first;
+        first.id = QStringLiteral("fixture-a");
+        first.title = QStringLiteral("晨港 Morning Harbor");
+        first.source = SongSource::Local;
+        player.appendToQueue({first});
+        QTRY_COMPARE(list->count(), 1);
+        clear->click();
+        auto* singleConfirmation = overlay->findChild<QMessageBox*>(QStringLiteral("ctConfirmClearQueue"));
+        QVERIFY(singleConfirmation);
+        QVERIFY(singleConfirmation->text().contains(QStringLiteral("1 首")));
+        QTest::keyClick(singleConfirmation, Qt::Key_Return);
+        QTRY_VERIFY(!overlay->findChild<QMessageBox*>(QStringLiteral("ctConfirmClearQueue")));
+        QCOMPARE(player.queue().items.size(), 1);
+        player.clearQueue();
+
+        Song second = first;
+        second.id = QStringLiteral("fixture-b");
+        second.title = QStringLiteral("云影 · A Very Long Song Title");
+        player.appendToQueue({first, second, first});
+        QTRY_COMPARE(list->count(), 3);
+        const auto before = player.queue().items;
+        QVERIFY(before.at(0).id != before.at(2).id);
+        auto* accessibleList = QAccessible::queryAccessibleInterface(list);
+        QVERIFY(accessibleList);
+        QCOMPARE(accessibleList->text(QAccessible::Name), QStringLiteral("播放队列曲目"));
+        QVERIFY(accessibleList->childCount() > 0);
+        QVERIFY(accessibleList->child(0)->text(QAccessible::Name).contains(first.title));
+
+        list->setFocus();
+        list->setCurrentRow(0);
+        QTest::keyClick(list, Qt::Key_Down);
+        QCOMPARE(list->currentRow(), 1);
+        QTest::keyClick(list, Qt::Key_Return);
+        QTRY_VERIFY(player.queue().currentItem() && player.queue().currentItem()->id == before.at(1).id);
+        QTRY_VERIFY(list->currentItem()->data(Qt::AccessibleTextRole).toString().contains(QStringLiteral("当前曲目")));
+        const auto state = player.playbackState().kind;
+        const auto current = player.queue().currentItem()->id;
+        const double progress = player.currentTime();
+
+        clear->setFocus();
+        QTest::keyClick(clear, Qt::Key_Space);
+        const QString confirmation = QStringLiteral("ctConfirmClearQueue");
+        QTRY_VERIFY(overlay->findChild<QMessageBox*>(confirmation));
+        auto* box = overlay->findChild<QMessageBox*>(confirmation);
+        QVERIFY(box->isVisible());
+        QCOMPARE(box->escapeButton(), box->defaultButton());
+        QVERIFY(box->text().contains(QStringLiteral("3 首")));
+        QVERIFY(box->text().contains(QStringLiteral("停止播放")));
+        capture(QStringLiteral("queue-confirm-500"), box);
+        QTest::keyClick(box, Qt::Key_Escape);
+        QTRY_VERIFY(!overlay->findChild<QMessageBox*>(QStringLiteral("ctConfirmClearQueue")));
+        QVERIFY(app.showQueue());
+        QCOMPARE(player.queue().items, before);
+        QCOMPARE(player.queue().currentItem()->id, current);
+        QCOMPARE(player.playbackState().kind, state);
+        QCOMPARE(player.currentTime(), progress);
+        if (m_window->isActiveWindow()) QTRY_VERIFY(clear->hasFocus());
+        capture(QStringLiteral("queue-500"), m_window.get());
+
+        list->setCurrentRow(2);
+        QTest::keyClick(list, Qt::Key_Delete);
+        QTRY_COMPARE(list->count(), 2);
+        QCOMPARE(player.queue().items.first().id, before.first().id);
+        QCOMPARE(player.queue().currentItem()->id, current);
+
+        clear->click();
+        box = overlay->findChild<QMessageBox*>(QStringLiteral("ctConfirmClearQueue"));
+        QVERIFY(box);
+        int queueChanges = 0;
+        const auto observer = player.onQueueChanged.subscribe([&queueChanges] { ++queueChanges; });
+        for (auto* button : box->buttons()) {
+            if (box->buttonRole(button) == QMessageBox::DestructiveRole) {
+                button->click();
+                break;
+            }
+        }
+        player.onQueueChanged.unsubscribe(observer);
+        QCOMPARE(queueChanges, 1);
+        QVERIFY(player.queue().items.isEmpty());
+        QTRY_VERIFY(!clear->isEnabled());
+
+        player.appendToQueue(QList<Song>(120, first));
+        QTRY_COMPARE(list->count(), 120);
+        QTRY_VERIFY(list->verticalScrollBar()->maximum() > 0);
+        list->scrollToBottom();
+        QVERIFY(list->visualItemRect(list->item(119)).intersects(list->viewport()->rect()));
+        player.clearQueue();
+        QTRY_COMPARE(list->count(), 0);
+
+        auto* source = m_window->findChild<QPushButton*>(QStringLiteral("ctPlayerMore"));
+        app.setShowQueue(false);
+        QVERIFY(!overlay->isVisible());
+        source->setFocus();
+        app.setShowQueue(true);
+        QTRY_VERIFY(overlay->isVisible());
+        if (m_window->isActiveWindow()) QTRY_VERIFY(close->hasFocus());
+        QTest::keyClick(close, Qt::Key_Escape);
+        QVERIFY(!overlay->isVisible());
+        if (m_window->isActiveWindow()) QTRY_VERIFY(source->hasFocus());
+        m_window->resize(900, 560);
+    }
+
     void overlaysAndPagesFitCompactWindow()
     {
         m_window->resize(900, 560);
@@ -309,10 +523,12 @@ private slots:
         }
         capture(QStringLiteral("now-playing-900"), m_window.get());
         AppState::shared().setIsNowPlayingExpanded(false);
+        CTTheme::apply(CTThemeMode::Dark);
         AppState::shared().setShowQueue(true);
         QTest::qWait(10);
         capture(QStringLiteral("queue-900"), m_window.get());
         AppState::shared().setShowQueue(false);
+        CTTheme::apply(CTThemeMode::Light);
         AppState::shared().setIsLoginPresented(true);
         QTest::qWait(30);
         auto* loginPanel = m_window->findChild<QWidget*>(QStringLiteral("ctLoginPanel"));

@@ -6,6 +6,7 @@
 
 #include <QHash>
 #include <QMainWindow>
+#include <QPointer>
 #include <QString>
 
 #include <functional>
@@ -15,6 +16,7 @@ class QFrame;
 class QKeyEvent;
 class QLabel;
 class QListWidget;
+class QMenu;
 class QPushButton;
 class QResizeEvent;
 class QShowEvent;
@@ -55,7 +57,6 @@ private:
     void buildUi();
     void resetUiPointers();
     QWidget* buildSidebar(QWidget* parent);
-    QWidget* buildTitleBar(QWidget* parent);
     QWidget* buildContentColumn(QWidget* parent);
     QWidget* buildPlayerBar(QWidget* parent);
     void buildOverlays();
@@ -82,12 +83,17 @@ private:
     void updateMuteGlyph();
     void updateProgressTooltip();
 
-    bool handleKeyPress(QKeyEvent* event);
+    bool handleKeyPress(QKeyEvent* event, QWidget* target);
     bool isTextInputFocused() const;
     bool switchToSidebar(QChar digit);
     void toggleCurrentLike(bool requireWritePermission);
+    void populateSleepMenu(QMenu* menu);
+    void populateRateMenu(QMenu* menu);
     void openSleepMenu();
     void openRateMenu();
+    void focusSearch();
+    void populateNavigationMenu(QMenu* menu);
+    void populatePlaybackMenu(QMenu* menu);
     void cycleQuality();
 
     PlayerBarModel m_bar;
@@ -98,6 +104,7 @@ private:
     bool m_syncingSidebar = false;
     bool m_syncingVolume = false;
     bool m_progressDragging = false;
+    QPointer<QWidget> m_inputWithPreedit;
     QString m_lastProgressTip;
     Page m_shownPage = Page::Discover;
     QString m_playlistSignature;
@@ -115,8 +122,14 @@ private:
     QPushButton* m_backButton = nullptr;
     QLabel* m_pageTitle = nullptr;
     QPushButton* m_settingsButton = nullptr;
-    QWidget* m_titleBar = nullptr;
-    QPushButton* m_maximizeButton = nullptr;
+    QPushButton* m_navigationMenu = nullptr;
+    QPushButton* m_searchButton = nullptr;
+    QLabel* m_searchKey = nullptr;
+    QWidget* m_sidebar = nullptr;
+    QWidget* m_sidebarHeader = nullptr;
+    QLabel* m_playlistHeading = nullptr;
+    QWidget* m_transportGroup = nullptr;
+    QPushButton* m_barMore = nullptr;
     QStackedWidget* m_content = nullptr;
 
     CoverImage* m_barCover = nullptr;
@@ -140,6 +153,8 @@ private:
     QPushButton* m_muteButton = nullptr;
     QSlider* m_volumeSlider = nullptr;
 
+    QPointer<QWidget> m_activeOverlay;
+    QHash<QWidget*, QPointer<QWidget>> m_overlayReturnFocus;
     QFrame* m_nowPlayingOverlay = nullptr;
     QFrame* m_queueOverlay = nullptr;
     QFrame* m_loginOverlay = nullptr;

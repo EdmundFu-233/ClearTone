@@ -84,7 +84,7 @@ SongCommentsView::SongCommentsView(QWidget* parent)
 
     connect(m_scroll->verticalScrollBar(), &QScrollBar::valueChanged, this, [this](int value) {
         if (m_rendering) return;
-        if (!m_store.hasMore() || m_store.isLoadingMore() || m_store.isLoading()) return;
+        if (!m_store.hasMore() || m_store.isLoadingMore() || m_store.isLoading() || m_store.paginationError()) return;
         if (value >= m_scroll->verticalScrollBar()->maximum() - 24) loadMore();
     });
 
@@ -207,6 +207,13 @@ Task<void> SongCommentsView::loadCommentsAsync(Song song, CommentSort sort, quin
     co_return;
 }
 
+Task<void> SongCommentsView::retryCommentsAsync()
+{
+    auto alive = m_alive;
+    co_await m_store.reloadAsync(CancellationToken::none());
+    if (*alive) render();
+}
+
 Task<void> SongCommentsView::changeSortAsync(CommentSort sort, quint64 token)
 {
     auto alive = m_alive;
@@ -263,18 +270,17 @@ void SongCommentsView::render()
     const bool hasSong = m_song.has_value();
     const bool hasError = m_store.errorMessage().has_value();
     const bool hasComments = !m_store.comments().isEmpty();
-    if (!hasSong) {
-        m_contentLayout->addWidget(ui::statusPanel(QStringLiteral("暂无内容"), false));
-    } else if (m_store.isLoading()) {
-        m_contentLayout->addWidget(ui::statusPanel(QStringLiteral("加载中…"), true));
-    } else if (hasError) {
-        m_contentLayout->addWidget(ui::errorPanel(*m_store.errorMessage(), [this] { loadComments(); }));
-    } else if (!hasComments) {
-        m_contentLayout->addWidget(ui::statusPanel(QStringLiteral("暂无内容"), false));
-    } else {
-        for (const Comment& comment : m_store.comments()) {
-            m_contentLayout->addWidget(buildRow(comment));
-        }
+    if (hasError) {
+        m_contentLayout->addWidget(ui::errorPanel(*m_store.errorMessage(),
+            [this] { detach(retryCommentsAsync()); }));
+    }
+    if (hasSong && m_store.isLoading() && !hasComments) {
+        m_contentLayout->addWidget(ui::statusPanel(QStringLiteral("正在加载评论…"), true));
+    } else if (!hasComments && !hasError) {
+        m_contentLayout->addWidget(ui::statusPanel(QStringLiteral("暂无评论"), false));
+    }
+    if (hasComments) {
+        for (const Comment& comment : m_store.comments()) m_contentLayout->addWidget(buildRow(comment));
         m_contentLayout->addWidget(buildFooter());
     }
     m_contentLayout->addStretch(1);
@@ -415,6 +421,7 @@ QWidget* SongCommentsView::buildRow(const Comment& comment)
     actionsLayout->setSpacing(CTSpacing::Lg);
 
     const bool pending = m_store.pendingLikeIDs().contains(comment.id);
+    const auto& app = AppState::shared();
     const QColor likeColor = comment.isLiked ? CTColors::accent() : CTColors::textSecondary();
     const QString likeText = comment.likedCount > 0
         ? QStringLiteral("♥ %1").arg(comment.likedCount)
@@ -422,7 +429,11 @@ QWidget* SongCommentsView::buildRow(const Comment& comment)
     auto* like = new QPushButton(likeText, actions);
     like->setFlat(true);
     like->setCursor(Qt::PointingHandCursor);
-    like->setEnabled(AppState::shared().canPerformWrite() && !pending);
+    like->setAccessibleName(QStringLiteral("%1，%2 个赞")
+        .arg(comment.isLiked ? QStringLiteral("取消点赞") : QStringLiteral("点赞")).arg(comment.likedCount));
+    like->setVisible(app.canPerformWrite());
+    like->setEnabled(!pending && !m_store.isLoading() && !app.isLikeWriteCoolingDown());
+    if (app.isLikeWriteCoolingDown()) like->setToolTip(app.likesWriteError());
     like->setStyleSheet(QStringLiteral("QPushButton { color: %1; border: none; background: transparent; "
                                        "padding: 2px 4px; font-size: 12px; }")
                             .arg(likeColor.name()));
@@ -448,6 +459,9 @@ QWidget* SongCommentsView::buildFooter()
     layout->setSpacing(CTSpacing::Sm);
     layout->setAlignment(Qt::AlignHCenter);
 
+    if (AppState::shared().isLikeWriteCoolingDown()) {
+        layout->addWidget(ui::secondaryLabel(QStringLiteral("操作过于频繁，请稍后再试")));
+    }
     if (m_store.likeError().has_value()) {
         auto* error = ui::secondaryLabel(*m_store.likeError());
         error->setAlignment(Qt::AlignCenter);

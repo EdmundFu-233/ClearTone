@@ -11,6 +11,7 @@ struct PlayerBarView: View {
     /// 而 PlayerController 不订阅 AudioCacheManager，所以由视图自己观察
     @ObservedObject private var audioCache = AudioCacheManager.shared
     @Environment(\.colorScheme) var colorScheme
+    @FocusState private var queueButtonFocused: Bool
 
     /// 状态槽固定宽度（缓存 / 音质 / 缓存中 / 失败 共用）
     /// 132 按最长的实际内容量的：「FLAC 1411k」+ 缓存图标 + 下拉箭头 + 内边距。
@@ -43,6 +44,9 @@ struct PlayerBarView: View {
         .padding(.horizontal, CTSpacing.md)
         .padding(.bottom, CTSpacing.md)
         .padding(.top, CTSpacing.sm)
+        .onChange(of: appState.showQueue) { wasVisible, isVisible in
+            if wasVisible && !isVisible { queueButtonFocused = true }
+        }
     }
 
     // MARK: - 信息区
@@ -64,6 +68,7 @@ struct PlayerBarView: View {
             }
             .buttonStyle(.plain)
             .help("展开正在播放")
+            .accessibilityLabel("展开正在播放")
 
             // 歌名/歌手
             VStack(alignment: .leading, spacing: 2) {
@@ -90,16 +95,19 @@ struct PlayerBarView: View {
                         .foregroundStyle(CTColors.textSecondary(for: colorScheme))
                 }
                 .buttonStyle(.plain)
-                .help(player.queue.mode.rawValue)
+                .help("切换播放模式")
+                .accessibilityLabel("切换播放模式")
+                .accessibilityValue(player.queue.mode.rawValue)
 
-                // 上一首
-                Button(action: { player.previous() }) {
-                    Image(systemName: "backward.fill")
-                        .font(.title3)
+                observingPlaybackTime(player) { _ in
+                    Button(action: { player.previous() }) {
+                        Image(systemName: "backward.fill").font(.title3)
+                    }
+                    .buttonStyle(.borderless)
+                    .disabled(!player.queue.hasPrevious && !player.canRestartCurrentSong)
+                    .help(L10n.Common.previous)
+                    .accessibilityLabel(player.canRestartCurrentSong ? "从头播放" : L10n.Common.previous)
                 }
-                .buttonStyle(.plain)
-                .disabled(!player.queue.hasPrevious)
-                .help(L10n.Common.previous)
 
                 // 播放/暂停
                 Button(action: { player.togglePlayPause() }) {
@@ -129,10 +137,8 @@ struct PlayerBarView: View {
                 .buttonStyle(.plain)
                 .disabled(!player.queue.hasNext)
                 .help(L10n.Common.next)
+                .accessibilityLabel(L10n.Common.next)
 
-                // 占位（平衡布局）
-                Image(systemName: "list.bullet")
-                    .opacity(0)
             }
 
             // 进度条。用 observingPlaybackTime 局部订阅：播放进度 2Hz 变化
@@ -228,7 +234,7 @@ struct PlayerBarView: View {
                 }
                 .buttonStyle(.plain)
                 // 限流冷却中禁用：见 SongRowView 的同类注释
-                .disabled(!appState.isLoggedIn || appState.isLikeWriteCoolingDown)
+                .disabled(!appState.canPerformWrite || appState.isLikeWriteCoolingDown)
                 .opacity(appState.isLikeWriteCoolingDown ? 0.4 : 1)
                 .help(appState.isLikeWriteCoolingDown
                       ? "网易云正在限流，请 \(appState.likeCooldownRemaining) 秒后再试（连点会更糟）"
@@ -244,6 +250,7 @@ struct PlayerBarView: View {
             }
             .buttonStyle(.plain)
             .help(L10n.Common.lyrics)
+            .accessibilityLabel("显示歌词")
             .fixedSize()
 
             // 倍速 + 睡眠定时器
@@ -256,6 +263,7 @@ struct PlayerBarView: View {
             }
             .buttonStyle(.plain)
             .help("迷你播放器")
+            .accessibilityLabel("打开迷你播放器")
             .fixedSize()
 
             // 队列
@@ -265,6 +273,9 @@ struct PlayerBarView: View {
             }
             .buttonStyle(.plain)
             .help(L10n.Common.queue)
+            .accessibilityLabel(appState.showQueue ? "关闭播放队列" : "打开播放队列")
+            .accessibilityValue("\(player.queue.count) 首")
+            .focused($queueButtonFocused)
             .fixedSize()
         }
     }

@@ -133,3 +133,39 @@ final class TopListSessionTests: XCTestCase {
         XCTAssertFalse(session.isLoading)
     }
 }
+
+@MainActor
+final class RecommendationSectionTests: XCTestCase {
+    func testRefreshFailureRetainsOriginalAccountItemsAndRetryReplacesThem() async {
+        let section = RecommendationSection<Int>()
+        await section.load(for: "A") { [1, 2] }
+        await section.load(for: "A") { throw MusicError.networkUnavailable }
+
+        XCTAssertEqual(section.snapshot(for: "A").items, [1, 2])
+        XCTAssertEqual(section.snapshot(for: "A").error, .networkUnavailable)
+        XCTAssertTrue(section.snapshot(for: "B").items.isEmpty)
+
+        await section.load(for: "A") { [3] }
+        XCTAssertEqual(section.snapshot(for: "A").items, [3])
+        XCTAssertNil(section.snapshot(for: "A").error)
+    }
+
+    func testAccountResetDiscardsPendingResponse() async {
+        let section = RecommendationSection<Int>()
+        var complete: CheckedContinuation<[Int], Never>?
+        let old = Task {
+            await section.load(for: "A") {
+                await withCheckedContinuation { complete = $0 }
+            }
+        }
+        while complete == nil { await Task.yield() }
+
+        await section.load(for: "B") { [4] }
+        complete?.resume(returning: [9])
+        await old.value
+
+        XCTAssertEqual(section.snapshot(for: "B").items, [4])
+        XCTAssertFalse(section.snapshot(for: "B").isLoading)
+        XCTAssertTrue(section.snapshot(for: "A").items.isEmpty)
+    }
+}

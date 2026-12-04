@@ -7,24 +7,31 @@ struct DiscoverView: View {
     @EnvironmentObject var appState: AppState
     @EnvironmentObject var player: PlayerController
     @Environment(\.colorScheme) var colorScheme
-    @State private var recommendedPlaylists: [Playlist] = []
-    @State private var dailySongs: [Song] = []
-    @State private var isLoading = false
-    /// 加载代次：与 PlaylistDetailView / MyMusicView 保持同一套竞态防护
-    @State private var loadToken = UUID()
+    @StateObject private var playlists = RecommendationSection<Playlist>()
+    @StateObject private var daily = RecommendationSection<Song>()
+    @State private var playlistRetry = UUID()
+    @State private var dailyRetry = UUID()
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private let provider = NeteaseProvider.shared
+    private var context: String { appState.isLoggedIn ? appState.dataContextKey : "guest" }
+    private var dailySongs: [Song] { daily.snapshot(for: context).items }
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: CTSpacing.xl) {
-                CTPageHeader(title: "发现音乐", subtitle: "为今天，找到合适的旋律。", icon: "music.note.house")
-
-                // 快捷入口
-                quickEntries
+                Text("发现音乐").font(CTTypography.pageTitle).accessibilityAddTraits(.isHeader)
 
                 // 每日推荐（30 首）
                 dailySection
+                if appState.isLoggedIn {
+                    let feed = daily.snapshot(for: context)
+                    status(loading: feed.isLoading, error: feed.error, retry: { dailyRetry = UUID() }) {
+                        if feed.items.isEmpty { Text("暂无每日推荐").foregroundStyle(.secondary) }
+                    }
+                } else {
+                    Button("登录以查看每日推荐") { appState.isLoginPresented = true }
+                }
 
                 // 推荐歌单
                 playlistSection
@@ -32,56 +39,40 @@ struct DiscoverView: View {
             .padding(CTSpacing.xl)
         }
         .background(CTColors.background(for: colorScheme))
-        .task(id: appState.dataContextKey) { await loadRecommendations() }
+        .task(id: "\(context):\(playlistRetry)") { await loadPlaylists() }
+        .task(id: "\(context):\(dailyRetry)") { await loadDaily() }
     }
 
-    // MARK: - 快捷入口
+    private func loadPlaylists() async {
+        await playlists.load(for: context) { try await provider.fetchRecommendPlaylists() }
+    }
 
-    private var quickEntries: some View {
-        HStack(spacing: CTSpacing.md) {
-            quickEntry(title: "排行榜", subtitle: "云音乐飙升榜", icon: "list.number") {
-                appState.switchToTopLevel(.topList)
-            }
-            quickEntry(title: "私人 FM", subtitle: " endless 推荐流", icon: "waveform.badge.magnifyingglass") {
-                appState.switchToTopLevel(.personalFM)
-            }
-            quickEntry(title: "消息", subtitle: "评论与私信", icon: "bell") {
-                appState.switchToTopLevel(.messages)
-            }
-            quickEntry(title: "听歌等级", subtitle: "打卡与排行", icon: "crown") {
-                appState.switchToTopLevel(.profile)
-            }
+    private func loadDaily() async {
+        let context = context
+        guard appState.isLoggedIn else {
+            daily.reset(for: context)
+            return
         }
+        await daily.load(for: context) { try await provider.fetchDailyRecommendSongs() }
     }
 
-    private func quickEntry(
-        title: String, subtitle: String, icon: String, action: @escaping () -> Void
+    @ViewBuilder
+    private func status<Content: View>(
+        loading: Bool, error: MusicError?, retry: @escaping () -> Void, @ViewBuilder empty: () -> Content
     ) -> some View {
-        Button(action: action) {
-            HStack(spacing: CTSpacing.md) {
-                Image(systemName: icon)
-                    .font(.title3)
-                    .foregroundStyle(CTColors.accent(for: colorScheme))
-                    .frame(width: 34, height: 34)
-                    .background(CTColors.accentSubtle(for: colorScheme))
-                    .clipShape(RoundedRectangle(cornerRadius: CTRadius.small))
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(title)
-                        .font(CTTypography.bodyMedium)
-                        .foregroundStyle(CTColors.textPrimary(for: colorScheme))
-                    Text(subtitle)
-                        .font(CTTypography.caption)
-                        .foregroundStyle(CTColors.textSecondary(for: colorScheme))
+        if loading { ProgressView("正在加载…") }
+        else if let error {
+            HStack {
+                Text(error.userFacingMessage).foregroundStyle(.secondary)
+                if error == .notLoggedIn || error == .sessionExpired {
+                    Button("重新登录") { appState.isLoginPresented = true }
+                } else {
+                    Button("重试", action: retry)
                 }
-                Spacer(minLength: 0)
             }
-            .padding(CTSpacing.md)
-            .frame(maxWidth: .infinity)
-            .background(CTColors.panel(for: colorScheme), in: RoundedRectangle(cornerRadius: CTRadius.medium))
-            .contentShape(Rectangle())
+        } else {
+            empty()
         }
-        .buttonStyle(.plain)
-        .accessibilityLabel(title)
     }
 
     // MARK: - 每日推荐
@@ -168,7 +159,7 @@ struct DiscoverView: View {
         return Button {
             let step = max(1, lastVisibleDailyIndex - firstVisibleDailyIndex + 1)
             let target = min(max(firstVisibleDailyIndex + delta * step, 0), dailySongs.count - 1)
-            withAnimation(.easeInOut(duration: 0.2)) {
+            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) {
                 proxy.scrollTo(dailySongs[target].id, anchor: .leading)
             }
         } label: {
@@ -180,6 +171,7 @@ struct DiscoverView: View {
         .controlSize(.small)
         .disabled(!canScroll)
         .help(delta < 0 ? "上一屏" : "下一屏")
+        .accessibilityLabel(delta < 0 ? "推荐歌曲上一屏" : "推荐歌曲下一屏")
     }
 
     // MARK: - 推荐歌单
@@ -191,90 +183,38 @@ struct DiscoverView: View {
                 .font(CTTypography.sectionTitle)
                 .foregroundStyle(CTColors.textPrimary(for: colorScheme))
 
-            if isLoading {
-                ProgressView()
-                    .frame(maxWidth: .infinity, minHeight: 200)
-            } else if recommendedPlaylists.isEmpty {
-                EmptyStateView(
-                    icon: "music.note.house",
-                    title: "暂无推荐",
-                    message: "登录后查看个性化推荐"
-                )
-            } else {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 180), spacing: CTSpacing.lg)], spacing: CTSpacing.lg) {
-                    ForEach(recommendedPlaylists) { playlist in
-                        PlaylistCardView(playlist: playlist) {
-                            appState.openPlaylist(playlist.id)
-                        }
+            let feed = playlists.snapshot(for: context)
+            status(loading: feed.isLoading, error: feed.error, retry: { playlistRetry = UUID() }) {
+                if feed.items.isEmpty { Text("暂无推荐歌单").foregroundStyle(.secondary) }
+            }
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 160), spacing: CTSpacing.lg)], spacing: CTSpacing.lg) {
+                ForEach(feed.items) { playlist in
+                    PlaylistCardView(playlist: playlist) {
+                        appState.openPlaylist(playlist.id)
                     }
                 }
             }
         }
     }
 
-    private func loadRecommendations() async {
-        let token = UUID()
-        loadToken = token
-        isLoading = true
-
-        // 每日推荐与推荐歌单分别成败：歌单挂了不该让每日推荐也消失
-        // （实测 /recommend/songs 只需 2s，比歌单更稳）
-        async let playlistsTask: Void = loadPlaylists(token: token)
-        async let dailyTask: Void = loadDailySongs(token: token)
-        _ = await (playlistsTask, dailyTask)
-
-        guard loadToken == token else { return }
-        isLoading = false
-    }
-
-    private func loadPlaylists(token: UUID) async {
-        do {
-            let loaded = try await provider.fetchRecommendPlaylists()
-            guard loadToken == token, !Task.isCancelled else { return }
-            recommendedPlaylists = loaded
-        } catch {
-            guard loadToken == token else { return }
-            CTLog.general.error("加载推荐歌单失败: \(CTLog.sanitize(error.localizedDescription))")
-        }
-    }
-
-    /// 反馈「不喜欢」并用替补歌曲补位。
-    /// 失败时不动列表 —— 凭空少一首歌比反馈失败更难解释。
     private func dislike(_ song: Song) async {
         guard appState.canPerformWrite else { return }
-        let token = loadToken
+        let context = context
         do {
             let replacement = try await provider.dislikeDailyRecommend(songID: song.id)
-            guard loadToken == token, !Task.isCancelled else { return }
-            guard let index = dailySongs.firstIndex(where: { $0.id == song.id }) else { return }
-            if let replacement {
-                dailySongs[index] = replacement
-            } else {
-                dailySongs.remove(at: index)
+            guard context == self.context, !Task.isCancelled else { return }
+            daily.updateItems(for: context) { songs in
+                guard let index = songs.firstIndex(where: { $0.id == song.id }) else { return }
+                if let replacement { songs[index] = replacement }
+                else { songs.remove(at: index) }
                 visibleDailyIDs.remove(song.id)
             }
         } catch {
-            guard loadToken == token else { return }
+            guard context == self.context, !Task.isCancelled else { return }
             CTLog.general.error("反馈不喜欢失败: \(CTLog.sanitize(error.localizedDescription))")
         }
     }
 
-    private func loadDailySongs(token: UUID) async {
-        do {
-            let loaded = try await provider.fetchDailyRecommendSongs()
-            guard loadToken == token, !Task.isCancelled else { return }
-            dailySongs = loaded
-            // 换了一批歌，可见集合必须清空 —— 否则残留的旧 id 会把
-            // ‹ › 的可用状态算错（firstIndex 落到别的歌上）
-            visibleDailyIDs.removeAll()
-        } catch {
-            guard loadToken == token else { return }
-            // 未登录时网易云返回空数组而非报错，这里兜底成空并静默降级：
-            // 每日推荐区块整体不显示，页面其余部分照常
-            CTLog.general.error("加载每日推荐失败: \(CTLog.sanitize(error.localizedDescription))")
-            dailySongs = []
-        }
-    }
 }
 
 /// 每日推荐单曲卡片：横向滚动的一列小卡，双击或点播放按钮播放
@@ -306,26 +246,25 @@ struct DailySongCard: View {
                 .frame(width: 140, height: 140)
                 .clipShape(RoundedRectangle(cornerRadius: CTRadius.small))
 
-                // 悬停时显示播放按钮（每日推荐是快速试听入口，入口要显眼）
-                if isHovering || isCurrent {
-                    Button {
-                        // 正在播这首 → 暂停；否则从它开始播
-                        if isCurrent && player.playbackState.isPlaying {
-                            player.pause()
-                        } else {
-                            onPlay()
-                        }
-                    } label: {
-                        Image(systemName: isCurrent && player.playbackState.isPlaying ? "pause.fill" : "play.fill")
-                            .font(.title3)
-                            .foregroundStyle(.white)
-                            .frame(width: 36, height: 36)
-                            .background(Circle().fill(CTColors.accent(for: colorScheme).opacity(0.92)))
+                Button {
+                    // 正在播这首 → 暂停；否则从它开始播
+                    if isCurrent && player.playbackState.isPlaying {
+                        player.pause()
+                    } else {
+                        onPlay()
                     }
-                    .buttonStyle(.plain)
-                    .padding(8)
-                    .accessibilityLabel(isCurrent && player.playbackState.isPlaying ? "暂停" : "播放：\(song.title)")
+                } label: {
+                    Image(systemName: isCurrent && player.playbackState.isPlaying ? "pause.fill" : "play.fill")
+                        .font(.title3)
+                        .foregroundStyle(.white)
+                        .frame(width: 36, height: 36)
+                        .background(Circle().fill(CTColors.accent(for: colorScheme).opacity(0.92)))
                 }
+                .buttonStyle(.borderless)
+                .disabled(!song.isPlayable)
+                .accessibilityValue(isCurrent ? "当前曲目" : (song.isPlayable ? "" : "不可播放"))
+                .padding(8)
+                .accessibilityLabel(isCurrent && player.playbackState.isPlaying ? "暂停" : "播放：\(song.title)")
             }
 
             VStack(alignment: .leading, spacing: 2) {
@@ -347,7 +286,7 @@ struct DailySongCard: View {
                             .foregroundStyle(isLiked ? CTColors.accent(for: colorScheme) : CTColors.textSecondary(for: colorScheme))
                     }
                     .buttonStyle(.plain)
-                    .disabled(!appState.isLoggedIn)
+                    .disabled(!appState.canPerformWrite || appState.isLikeWriteCoolingDown)
                     .accessibilityLabel(isLiked ? "取消收藏" : "收藏")
                 }
                 Spacer(minLength: 0)

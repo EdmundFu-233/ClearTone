@@ -11,6 +11,8 @@
 #include <QFrame>
 #include "DesignSystem/FlowLayout.h"
 #include <QHBoxLayout>
+#include <QInputMethodEvent>
+#include <QResizeEvent>
 #include <QKeyEvent>
 #include <QLabel>
 #include <QLineEdit>
@@ -73,6 +75,12 @@ public:
     std::function<void()> onEscape;
 
 protected:
+    void inputMethodEvent(QInputMethodEvent* event) override
+    {
+        m_composing = !event->preeditString().isEmpty();
+        QLineEdit::inputMethodEvent(event);
+    }
+
     void focusInEvent(QFocusEvent* event) override
     {
         QLineEdit::focusInEvent(event);
@@ -81,6 +89,10 @@ protected:
 
     void keyPressEvent(QKeyEvent* event) override
     {
+        if (m_composing) {
+            QLineEdit::keyPressEvent(event);
+            return;
+        }
         if (event->key() == Qt::Key_Return || event->key() == Qt::Key_Enter) {
             event->accept();
             if (onSubmit) onSubmit();
@@ -93,6 +105,9 @@ protected:
         }
         QLineEdit::keyPressEvent(event);
     }
+
+private:
+    bool m_composing = false;
 };
 
 QWidget* sectionMessage(const QString& text)
@@ -170,8 +185,10 @@ SearchView::SearchView(QWidget* parent)
     auto* searchBox = new SearchLineEdit(searchBar);
     m_searchBox = searchBox;
     m_searchBox->setPlaceholderText(QStringLiteral("搜索歌曲、歌手、专辑、歌单"));
+    m_searchBox->setAccessibleName(QStringLiteral("搜索音乐"));
     m_searchBox->setFrame(false);
-    m_searchBox->setStyleSheet(QStringLiteral("QLineEdit { background: transparent; border: none; color: %1; }")
+    m_searchBox->setStyleSheet(QStringLiteral("QLineEdit { background: transparent; border: 1px solid transparent; color: %1; }"
+                                   "QLineEdit:focus { border-color: palette(link); }")
                                    .arg(CTColors::textPrimary().name()));
     searchBox->onFocus = [this] {
         m_assistOpen = true;
@@ -193,6 +210,7 @@ SearchView::SearchView(QWidget* parent)
 
     m_clearButton = new QPushButton(QStringLiteral("✕"), searchBar);
     m_clearButton->setFlat(true);
+    m_clearButton->setAccessibleName(QStringLiteral("清空搜索"));
     m_clearButton->setCursor(Qt::PointingHandCursor);
     m_clearButton->setFixedWidth(24);
     m_clearButton->setStyleSheet(QStringLiteral(
@@ -212,8 +230,8 @@ SearchView::SearchView(QWidget* parent)
     assistScroll->setWidgetResizable(true);
     assistScroll->setFrameShape(QFrame::NoFrame);
     assistScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-    assistScroll->setMinimumHeight(140);
-    assistScroll->setMaximumHeight(220);
+    assistScroll->setObjectName(QStringLiteral("ctSearchAssist"));
+    assistScroll->setFixedHeight(0);
     m_assistHost = assistScroll;
     auto* assistContent = new QWidget();
     assistScroll->setWidget(assistContent);
@@ -387,6 +405,7 @@ void SearchView::switchType(SearchType type)
 
 void SearchView::closeAssist()
 {
+    if (!m_searchBox->hasFocus()) m_searchBox->setFocus(Qt::OtherFocusReason);
     m_assistOpen = false;
     renderAssist();
 }
@@ -605,7 +624,9 @@ void SearchView::renderAssist()
     auto* closeLayout = new QHBoxLayout(closeRow);
     closeLayout->setContentsMargins(0, 0, 0, 0);
     closeLayout->addStretch(1);
-    closeLayout->addWidget(ui::linkButton(QStringLiteral("✕"), [this] { closeAssist(); }));
+    auto* close = ui::linkButton(QStringLiteral("✕"), [this] { closeAssist(); });
+    close->setAccessibleName(QStringLiteral("关闭搜索联想"));
+    closeLayout->addWidget(close);
     panelLayout->addWidget(closeRow);
 
     const QString keyword = m_session.draftQuery().trimmed();
@@ -619,6 +640,23 @@ void SearchView::renderAssist()
 
     m_assistLayout->addWidget(panel);
     m_assistHost->setVisible(true);
+    panel->show();
+    updateAssistHeight();
+}
+
+void SearchView::resizeEvent(QResizeEvent* event)
+{
+    QWidget::resizeEvent(event);
+    updateAssistHeight();
+}
+
+void SearchView::updateAssistHeight()
+{
+    if (!m_assistOpen || !m_assistHost || m_assistLayout->count() == 0) return;
+    const int available = qMax(0, width() - 2 * static_cast<int>(CTSpacing::Lg));
+    const int desiredHeight = qMax(m_assistLayout->sizeHint().height(),
+        m_assistLayout->heightForWidth(available));
+    m_assistHost->setFixedHeight(qBound(24, desiredHeight, qMin(220, qMax(80, height() / 2))));
 }
 
 QWidget* SearchView::buildSuggestions()
@@ -638,19 +676,14 @@ QWidget* SearchView::buildSuggestions()
         layout->addWidget(buildSuggestionRow(suggestion));
     }
 
-    auto* area = new QScrollArea();
-    area->setFrameShape(QFrame::NoFrame);
-    area->setWidgetResizable(true);
-    area->setMaximumHeight(320);
-    area->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-    area->setWidget(rows);
-    area->setStyleSheet(QStringLiteral("QScrollArea { background: transparent; }"));
-    return area;
+    return rows;
 }
 
 QWidget* SearchView::buildSuggestionRow(const SearchSuggestion& suggestion)
 {
     auto* row = new ui::CardButton();
+    row->setAccessibleName(QStringLiteral("%1 · %2").arg(suggestion.title, kindLabel(suggestion.suggestionKind)));
+    if (suggestion.subtitle) row->setAccessibleDescription(*suggestion.subtitle);
     auto* layout = new QHBoxLayout(row);
     layout->setContentsMargins(CTSpacing::Lg, CTSpacing::Sm, CTSpacing::Lg, CTSpacing::Sm);
     layout->setSpacing(CTSpacing::Sm);
@@ -720,21 +753,16 @@ QWidget* SearchView::buildHistory()
                                 .arg(CTColors::textPrimary().name()));
         rowLayout->addWidget(pick, 1);
 
-        rowLayout->addWidget(ui::linkButton(QStringLiteral("✕"), [this, captured] {
+        auto* remove = ui::linkButton(QStringLiteral("✕"), [this, captured] {
             m_assist.removeHistory(captured);
             renderAssist();
-        }));
+        });
+        remove->setAccessibleName(QStringLiteral("删除搜索记录：%1").arg(captured));
+        rowLayout->addWidget(remove);
         rowsLayout->addWidget(row);
     }
 
-    auto* area = new QScrollArea();
-    area->setFrameShape(QFrame::NoFrame);
-    area->setWidgetResizable(true);
-    area->setMaximumHeight(160);
-    area->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-    area->setWidget(rows);
-    area->setStyleSheet(QStringLiteral("QScrollArea { background: transparent; }"));
-    layout->addWidget(area);
+    layout->addWidget(rows);
     return stack;
 }
 
@@ -815,7 +843,7 @@ void SearchView::onResultScroll()
     if (m_scrollBar == nullptr) return;
     if (m_scrollBar->maximum() <= 0) return;
     if (m_scrollBar->value() + m_scrollBar->pageStep() < m_scrollBar->maximum() - 64) return;
-    if (m_session.isLoading() || m_session.isLoadingMore()) return;
+    if (m_session.isLoading() || m_session.isLoadingMore() || m_session.paginationError()) return;
     if (!m_session.result().has_value() || !m_session.result()->hasMore) return;
     m_pendingScrollToEnd = true;
     m_session.loadMore();

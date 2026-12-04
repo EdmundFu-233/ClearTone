@@ -138,32 +138,66 @@ struct IOSNowPlayingView: View {
     }
 
     private func secondaryActions(_ song: Song) -> some View {
-        HStack(spacing: 12) {
-            if song.source == .netease {
-                Button { showLyrics.toggle() } label: {
-                    Label(showLyrics ? "封面" : "歌词", systemImage: showLyrics ? "square" : "text.quote")
-                }.accessibilityValue(showLyrics ? "歌词已显示" : "封面已显示")
-                Spacer(minLength: 0)
-                NavigationLink { IOSCommentsView(song: song) } label: { Label("评论", systemImage: "bubble.left") }
-                Spacer(minLength: 0)
+        ViewThatFits(in: .horizontal) {
+            if !dynamicTypeSize.isAccessibilitySize {
+                HStack(spacing: 12) { actionButtons(song) }
             }
-            Button { showQueue = true } label: { Label("队列", systemImage: "music.note.list") }
-        }.font(.subheadline.weight(.medium)).buttonStyle(.borderless).frame(minHeight: 44)
+            VStack(alignment: .leading, spacing: 2) { actionButtons(song) }
+        }
+        .frame(maxWidth: .infinity)
+        .font(.subheadline.weight(.medium))
+        .buttonStyle(.borderless)
+    }
+
+    @ViewBuilder
+    private func actionButtons(_ song: Song) -> some View {
+        Button { player.cyclePlayMode() } label: {
+            Label(player.queue.mode.rawValue, systemImage: modeIcon)
+                .frame(minWidth: 44, minHeight: 44)
+        }
+        .accessibilityLabel("播放模式")
+        .accessibilityValue(player.queue.mode.rawValue)
+        .accessibilityHint("点按切换播放模式")
+        if song.source == .netease {
+            Button { showLyrics.toggle() } label: {
+                Label(showLyrics ? "封面" : "歌词", systemImage: showLyrics ? "square" : "text.quote")
+                    .frame(minWidth: 44, minHeight: 44)
+            }.accessibilityValue(showLyrics ? "歌词已显示" : "封面已显示")
+            NavigationLink { IOSCommentsView(song: song) } label: {
+                Label("评论", systemImage: "bubble.left").frame(minWidth: 44, minHeight: 44)
+            }
+        }
+        Button { showQueue = true } label: {
+            Label(dynamicTypeSize.isAccessibilitySize ? "队列 · \(player.queue.count) 首" : "队列", systemImage: "music.note.list")
+                .frame(minWidth: 44, minHeight: 44)
+        }
+        .accessibilityLabel("播放队列")
+        .accessibilityValue("\(player.queue.count) 首")
     }
 
     private var playbackControls: some View {
         HStack(spacing: 0) {
-            Button { player.cyclePlayMode() } label: { Image(systemName: modeIcon).frame(width: 44, height: 44) }.accessibilityLabel("播放模式，\(player.queue.mode.rawValue)").accessibilityHint("点按切换播放模式")
             Spacer(minLength: 0)
-            Button { player.previous() } label: { Image(systemName: "backward.end.fill").font(.title2).frame(width: 44, height: 44) }.accessibilityLabel("上一首")
+            observingPlaybackTime(player) { _ in
+                Button { player.previous() } label: {
+                    Image(systemName: "backward.end.fill").font(.title2)
+                        .frame(width: 44, height: 44).contentShape(Rectangle())
+                }
+                .disabled(!player.queue.hasPrevious && !player.canRestartCurrentSong)
+                .accessibilityLabel(player.canRestartCurrentSong ? "从头播放" : "上一首")
+            }
             Spacer(minLength: 0)
             Button { player.togglePlayPause() } label: {
-                Image(systemName: player.playbackState.isPlayIntentActive ? "pause.fill" : "play.fill").font(.system(size: 28, weight: .semibold)).frame(width: 72, height: 72).foregroundStyle(.white).background(IOSTheme.accent, in: Circle())
+                Image(systemName: player.playbackState.isPlayIntentActive ? "pause.fill" : "play.fill")
+                    .font(.system(size: 28, weight: .semibold)).frame(width: 72, height: 72)
+                    .foregroundStyle(.white).background(IOSTheme.accent, in: Circle())
             }.accessibilityLabel(player.playbackState.isPlayIntentActive ? "暂停" : "播放")
             Spacer(minLength: 0)
-            Button { player.next() } label: { Image(systemName: "forward.end.fill").font(.title2).frame(width: 44, height: 44) }.accessibilityLabel("下一首")
+            Button { player.next() } label: {
+                Image(systemName: "forward.end.fill").font(.title2)
+                    .frame(width: 44, height: 44).contentShape(Rectangle())
+            }.accessibilityLabel("下一首").disabled(!player.queue.hasNext)
             Spacer(minLength: 0)
-            Button { showQueue = true } label: { Image(systemName: "list.bullet").frame(width: 44, height: 44) }.accessibilityLabel("播放队列，\(player.queue.items.count) 首")
         }.foregroundStyle(.primary)
     }
 

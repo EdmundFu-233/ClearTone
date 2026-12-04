@@ -176,12 +176,12 @@ final class CoverLoader {
         let sized = Self.sizedURL(url, pointSize: quantized)
         let key = "avatar:" + CoverImageDecoder.cacheKey(url: sized, pixels: Int(quantized * 2))
 
-        if let cached = memory.object(forKey: key as NSString) { return cached }
-        if let existing = inFlight[key] { return await existing.value }
+        if let cached = memory.object(forKey: key as NSString) { return Self.avatarForDisplay(cached, pointSize: pointSize) }
+        if let existing = inFlight[key] { return await existing.value.map { Self.avatarForDisplay($0, pointSize: pointSize) } }
 
         let task = Task<NSImage?, Never> { [session] in
             guard let raw = await Self.fetchImage(
-                session: session, from: sized, pointSize: Self.quantizedPointSize(pointSize)
+                session: session, from: sized, pointSize: quantized
             ) else { return nil }
             return Self.bakeCircular(raw, pointSize: quantized)
         }
@@ -191,7 +191,7 @@ final class CoverLoader {
         if let result {
             memory.setObject(result, forKey: key as NSString, cost: Self.cacheCost(of: result))
         }
-        return result
+        return result.map { Self.avatarForDisplay($0, pointSize: pointSize) }
     }
 
     /// 居中裁成正方形并烘成圆形位图。
@@ -208,7 +208,6 @@ final class CoverLoader {
             colorSpaceName: .deviceRGB,
             bytesPerRow: 0, bitsPerPixel: 0
         ) else { return image }
-        rep.size = NSSize(width: side, height: side)
 
         let rect = NSRect(x: 0, y: 0, width: side, height: side)
         let src = image.size
@@ -224,9 +223,23 @@ final class CoverLoader {
         image.draw(in: rect, from: srcRect, operation: .sourceOver, fraction: 1)
         NSGraphicsContext.restoreGraphicsState()
 
-        let baked = NSImage(size: NSSize(width: side, height: side))
+        let logicalSize = NSSize(width: pointSize, height: pointSize)
+        rep.size = logicalSize
+        let baked = NSImage(size: logicalSize)
         baked.addRepresentation(rep)
         return baked
+    }
+
+    /// A display-sized wrapper owns its representation metadata independently of the cache.
+    static func avatarForDisplay(_ image: NSImage, pointSize: CGFloat) -> NSImage {
+        let size = NSSize(width: pointSize, height: pointSize)
+        let display = NSImage(size: size)
+        for case let bitmap as NSBitmapImageRep in image.representations {
+            guard let representation = bitmap.copy() as? NSBitmapImageRep else { continue }
+            representation.size = size
+            display.addRepresentation(representation)
+        }
+        return display.representations.isEmpty ? image : display
     }
 
     /// 下载并解码图片；连接失败时换一个 host 重试。

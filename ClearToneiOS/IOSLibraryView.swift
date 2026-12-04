@@ -4,6 +4,7 @@ import UniformTypeIdentifiers
 struct IOSLibraryView: View {
     @EnvironmentObject private var appState: AppState
     @EnvironmentObject private var player: PlayerController
+    @Environment(\.dynamicTypeSize) private var typeSize
     @StateObject private var local = MobileLocalLibrary()
     @State private var importing = false
     @State private var importError: String?
@@ -12,17 +13,19 @@ struct IOSLibraryView: View {
     var body: some View {
         List {
             Section {
-                HStack(spacing: 14) {
+                let accountLayout = typeSize.isAccessibilitySize
+                    ? AnyLayout(VStackLayout(alignment: .leading, spacing: 10))
+                    : AnyLayout(HStackLayout(spacing: 14))
+                accountLayout {
                     if let account = appState.account, appState.isLoggedIn {
                         IOSCover(url: account.avatarURL, size: 56, cornerRadius: 28)
                         VStack(alignment: .leading, spacing: 6) {
                             Text(account.nickname).font(.title3.bold())
-                            Text(account.isVIP ? "网易云 VIP · 你的音乐空间" : "你的音乐空间").font(.subheadline).foregroundStyle(.secondary)
+                            Text(account.isVIP ? "网易云 VIP" : "网易云音乐").font(.subheadline).foregroundStyle(.secondary)
                         }
                     } else {
                         Image(systemName: "person.crop.circle.fill").font(.system(size: 48)).foregroundStyle(IOSTheme.accent).accessibilityHidden(true)
                         VStack(alignment: .leading, spacing: 6) {
-                            Text("把喜欢的音乐留在身边").font(.headline)
                             Text("登录同步收藏，或直接导入本地音乐").font(.subheadline).foregroundStyle(.secondary)
                             Button("登录网易云音乐") { appState.isLoginPresented = true }.font(.subheadline.weight(.semibold)).padding(.vertical, 6)
                         }
@@ -31,6 +34,12 @@ struct IOSLibraryView: View {
             }
             Section("我的音乐") {
                 if appState.isLoggedIn {
+                    if appState.isLoadingLikedSongs && appState.likedSongs.isEmpty {
+                        ProgressView("正在加载喜欢的音乐…")
+                    }
+                    if let error = appState.likedSongsLoadError {
+                        IOSFailure(message: error) { Task { await appState.loadLikedSongs(force: true) } }
+                    }
                     NavigationLink { IOSSongListView(title: "喜欢的音乐", songs: appState.likedSongs) } label: {
                         libraryItem("喜欢的音乐", subtitle: "\(appState.likedSongs.count) 首收藏", icon: "heart.fill", color: .pink)
                     }
@@ -38,21 +47,24 @@ struct IOSLibraryView: View {
                     Button { appState.isLoginPresented = true } label: { libraryItem("喜欢的音乐", subtitle: "登录后查看收藏", icon: "heart.fill", color: .pink) }.buttonStyle(.plain)
                 }
                 NavigationLink { IOSSongListView(title: "最近播放", songs: player.recentlyPlayed) } label: {
-                    libraryItem("最近播放", subtitle: "重温最近听过的旋律", icon: "clock.fill", color: .orange)
+                    libraryItem("最近播放", subtitle: "\(player.recentlyPlayed.count) 首", icon: "clock.fill", color: .orange)
                 }
                 NavigationLink { IOSSongListView(title: "本地音乐", songs: local.songs) } label: {
-                    libraryItem("本地音乐", subtitle: "\(local.songs.count) 首 · 随时离线收听", icon: "folder.fill", color: IOSTheme.accent)
+                    libraryItem("本地音乐", subtitle: "\(local.songs.count) 首 · 可离线播放", icon: "folder.fill", color: IOSTheme.accent)
                 }
                 Button { importing = true } label: { Label("从文件导入音频", systemImage: "plus.circle.fill").font(.subheadline.weight(.semibold)).frame(minHeight: 44) }
             }
             if appState.isLoggedIn {
                 Section {
-                    if appState.isLoadingUserPlaylists { ProgressView("正在加载歌单…") }
-                    ForEach(appState.userPlaylists) { IOSPlaylistRow(playlist: $0) }
-                    if appState.userPlaylists.isEmpty, !appState.isLoadingUserPlaylists {
-                        Text("用一张歌单，收藏一种心情。").font(.subheadline).foregroundStyle(.secondary).padding(.vertical, 8)
+                    if appState.isLoadingUserPlaylists && appState.userPlaylists.isEmpty { ProgressView("正在加载歌单…") }
+                    if let error = appState.userPlaylistsLoadError {
+                        IOSFailure(message: error) { Task { await appState.loadUserPlaylists() } }
                     }
-                    Button("创建歌单", systemImage: "plus.circle.fill") { creating = true }
+                    ForEach(appState.userPlaylists) { IOSPlaylistRow(playlist: $0) }
+                    if appState.userPlaylists.isEmpty, !appState.isLoadingUserPlaylists, appState.userPlaylistsLoadError == nil {
+                        Text("还没有创建歌单").font(.subheadline).foregroundStyle(.secondary).padding(.vertical, 8)
+                    }
+                    if appState.canPerformWrite { Button("创建歌单", systemImage: "plus.circle.fill") { creating = true } }
                 } header: { Text("我的歌单 · \(appState.userPlaylists.count)") }
             }
         }

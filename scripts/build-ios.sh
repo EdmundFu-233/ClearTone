@@ -38,7 +38,9 @@ else
   echo "构建成功：$APP"
 fi
 # 验证实际打包产物：不允许把桌面 helper 或申请额外 capability 的 entitlement 混入。
-python3 - "$APP" <<'PY'
+VERSION=$(awk '$1 == "MARKETING_VERSION:" { print $2; exit }' project.yml)
+BUILD_NUMBER=$(awk '$1 == "CURRENT_PROJECT_VERSION:" { print $2; exit }' project.yml)
+python3 - "$APP" "$VERSION" "$BUILD_NUMBER" <<'PY'
 import pathlib, plistlib, subprocess, sys
 app = pathlib.Path(sys.argv[1])
 info = plistlib.loads((app / 'Info.plist').read_bytes())
@@ -59,9 +61,11 @@ assert widget_info['NSExtension']['NSExtensionPointIdentifier'] == 'com.apple.wi
 assert not list((app / 'PlugIns/ClearToneWidget.appex').rglob('node_modules'))
 
 # 版本号必须来自 build setting，而不是 XcodeGen 的 `1.0` 默认值
-assert info.get('CFBundleShortVersionString') == '27.1.1', info.get('CFBundleShortVersionString')
+version, build_number = sys.argv[2:]
+assert version and info.get('CFBundleShortVersionString') == version, info.get('CFBundleShortVersionString')
 assert widget_info.get('CFBundleShortVersionString') == info['CFBundleShortVersionString'], widget_info
-assert info.get('CFBundleVersion') == '1', info.get('CFBundleVersion')
+assert build_number and info.get('CFBundleVersion') == build_number, info.get('CFBundleVersion')
+assert widget_info.get('CFBundleVersion') == build_number, widget_info
 
 # **iOS 不得申请任何需要付费开发者账号的 entitlement。**
 # 只放行 Personal Team 免费账号一定拿得到的那几个（与 docs/ios/validation.md

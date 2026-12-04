@@ -72,6 +72,9 @@ struct PlaybackUtilitiesMenu: View {
         .frame(width: 44)
         .fixedSize()
         .help("倍速与睡眠定时器")
+        .accessibilityLabel("倍速与睡眠定时器")
+        .accessibilityValue(player.sleepTimerEndDate == nil
+            ? player.playbackRateLabel : "\(player.playbackRateLabel)，剩余 \(Self.remainingLabel(player.sleepTimerRemaining))")
     }
 
     private func rateLabel(_ rate: Float) -> String {

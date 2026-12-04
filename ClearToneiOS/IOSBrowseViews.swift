@@ -4,137 +4,201 @@ struct IOSDiscoverView: View {
     @EnvironmentObject private var appState: AppState
     @Environment(\.dynamicTypeSize) private var typeSize
     @StateObject private var topLists = TopListSession()
-    @State private var playlists: [Playlist] = []
-    @State private var daily: [Song] = []
-    @State private var error: String?
-    @State private var dailyError: String?
-    @State private var loading = false
-    @State private var refreshID = UUID()
-    @State private var generation = UUID()
+    @StateObject private var playlists = RecommendationSection<Playlist>()
+    @StateObject private var daily = RecommendationSection<Song>()
+    @State private var playlistRetry = UUID()
+    @State private var dailyRetry = UUID()
+    @State private var topListRetry = UUID()
+
+    private let provider = NeteaseProvider.shared
+    private var context: String { appState.isLoggedIn ? appState.dataContextKey : "guest" }
+
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 28) {
-                VStack(alignment: .leading, spacing: 14) {
-                    Label("每天，发现一点喜欢", systemImage: "sparkles").font(.subheadline.weight(.medium)).foregroundStyle(IOSTheme.accent)
-                    Text("让好音乐，回到耳边。").font(.title2.bold()).fixedSize(horizontal: false, vertical: true)
-                    Text("从一张歌单开始，找到此刻的心情。").font(.subheadline).foregroundStyle(.secondary)
-                    if !appState.isLoggedIn {
-                        Button { appState.isLoginPresented = true } label: { Label("登录，开启每日推荐", systemImage: "person.crop.circle") }.buttonStyle(IOSPrimaryButtonStyle())
-                    } else if !daily.isEmpty {
-                        NavigationLink { IOSSongListView(title: "每日推荐", songs: daily) } label: {
-                            HStack(spacing: 12) {
-                                Image(systemName: "calendar").font(.title2)
-                                VStack(alignment: .leading, spacing: 4) {
-                                    Text("你的每日推荐").font(.headline)
-                                    Text("\(daily.count) 首，为今天准备").font(.caption)
-                                }
-                                Spacer(minLength: 0)
-                                Image(systemName: "arrow.up.right")
-                            }.padding(16).foregroundStyle(.white).background(IOSTheme.accent, in: RoundedRectangle(cornerRadius: 16))
-                        }.buttonStyle(.plain)
-                    }
-                    if let dailyError { IOSFailure(message: dailyError) { refreshID = UUID() } }
-                }.frame(maxWidth: .infinity, alignment: .leading).iosCard()
+            VStack(alignment: .leading, spacing: 24) {
+                if appState.isLoggedIn { dailySection }
+                playlistSection
                 topListSection
-                VStack(alignment: .leading, spacing: 16) {
-                    IOSSectionHeading(title: "精选歌单", subtitle: "不同的声音，同样的好心情")
-                    if loading, playlists.isEmpty { ProgressView("正在获取推荐…").frame(maxWidth: .infinity).padding(32) }
-                    if let error { IOSFailure(message: error) { refreshID = UUID() }.iosCard() }
-                    if typeSize.isAccessibilitySize {
-                        LazyVStack(spacing: 16) { ForEach(playlists) { IOSPlaylistRow(playlist: $0) } }
-                    } else {
-                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 145, maximum: 230), spacing: 16)], alignment: .leading, spacing: 24) {
-                            ForEach(playlists) { IOSPlaylistCard(playlist: $0) }
-                        }
-                    }
-                    if !loading, error == nil, playlists.isEmpty {
-                        ContentUnavailableView("暂无推荐歌单", systemImage: "music.note.list", description: Text("下拉刷新，再发现新的音乐"))
-                    }
-                }
-            }.padding(20).frame(maxWidth: 900).frame(maxWidth: .infinity)
+            }
+            .padding(16).frame(maxWidth: 900).frame(maxWidth: .infinity)
         }
         .background(IOSTheme.background)
         .navigationTitle("发现")
-        .refreshable { await load() }
-        .task(id: "\(appState.dataContextKey)-\(refreshID)") { await load(reset: true) }
-        .task { await topLists.load() }
-    }
-
-    /// 排行榜目录。榜单本身就是歌单，点进去复用 `IOSCollectionView`。
-    ///
-    /// 加载/失败/重试三态都要渲染：失败时保留旧目录（见 `TopListSession.load`），
-    /// 所以错误提示与列表可以同时出现。
-    @ViewBuilder
-    private var topListSection: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            IOSSectionHeading(title: "排行榜", subtitle: "此刻大家都在听")
-            if topLists.isLoading {
-                ProgressView("正在获取榜单…").frame(maxWidth: .infinity).padding(24)
-            }
-            if let error = topLists.errorMessage {
-                IOSFailure(message: error) { Task { await topLists.load() } }
-            }
-            LazyVStack(spacing: 0) {
-                ForEach(topLists.lists) { list in
-                    NavigationLink { IOSCollectionView(kind: .playlist(list.id)) } label: {
-                        HStack(spacing: 12) {
-                            IOSCover(url: list.coverURL, size: 56)
-                            VStack(alignment: .leading, spacing: 5) {
-                                Text(list.name).lineLimit(2).foregroundStyle(.primary)
-                                Text(topListSubtitle(list)).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                            }
-                            Spacer(minLength: 0)
-                        }.padding(.vertical, 4)
-                    }
-                    .buttonStyle(.plain)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            if !appState.isLoggedIn {
+                ToolbarItem(placement: .primaryAction) {
+                    Button("登录") { appState.isLoginPresented = true }
+                        .accessibilityHint("登录后可查看每日推荐")
                 }
             }
         }
+        .refreshable {
+            async let recommendations: Void = loadPlaylists(refresh: true)
+            async let daily: Void = loadDaily(refresh: true)
+            async let topLists: Void = loadTopLists(refresh: true)
+            _ = await (recommendations, daily, topLists)
+        }
+        .task(id: "\(context):\(playlistRetry)") { await loadPlaylists(refresh: false) }
+        .task(id: "\(context):\(dailyRetry)") { await loadDaily(refresh: false) }
+        .task(id: topListRetry) { await loadTopLists(refresh: false) }
     }
 
-    private func topListSubtitle(_ list: TopList) -> String {
-        let parts: [String?] = [
-            list.updateFrequency,
-            list.trackCount > 0 ? "\(list.trackCount) 首" : nil,
-        ]
-        return parts.compactMap { $0 }.joined(separator: " · ")
-    }
-    private func load(reset: Bool = false) async {
-        let context = appState.dataContextKey
-        let token = UUID(); generation = token
-        loading = true; error = nil; dailyError = nil
-        if reset { playlists = []; daily = [] }
-        defer { if generation == token { loading = false } }
-        do {
-            let found = try await NeteaseProvider.shared.fetchRecommendPlaylists()
-            guard !Task.isCancelled, context == appState.dataContextKey, generation == token else { return }
-            playlists = found
-        } catch {
-            guard !Task.isCancelled, context == appState.dataContextKey, generation == token else { return }
-            self.error = error.ctUserMessage
+    private var dailySection: some View {
+        let section = daily.snapshot(for: context)
+        return VStack(alignment: .leading, spacing: 8) {
+            if let song = section.items.first {
+                NavigationLink {
+                    IOSSongListView(title: "每日推荐", songs: section.items)
+                } label: {
+                    HStack(spacing: 12) {
+                        IOSCover(url: song.coverURL, size: 56)
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("每日推荐").font(.headline)
+                            Text("\(section.items.count) 首 · \(song.title)")
+                                .font(.subheadline).foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        Spacer(minLength: 0)
+                        Image(systemName: "chevron.forward").foregroundStyle(.secondary).accessibilityHidden(true)
+                    }
+                    .iosCard()
+                }.buttonStyle(.plain)
+            }
+            if section.isLoading, section.items.isEmpty { ProgressView("正在获取每日推荐…") }
+            if let error = section.error {
+                if error == .notLoggedIn || error == .sessionExpired {
+                    Button("重新登录以查看每日推荐") { appState.isLoginPresented = true }
+                } else {
+                    IOSFailure(message: error.userFacingMessage) { dailyRetry = UUID() }
+                }
+            } else if section.items.isEmpty, !section.isLoading {
+                Text("暂无每日推荐").foregroundStyle(.secondary)
+            }
         }
-        guard appState.isLoggedIn, !Task.isCancelled, context == appState.dataContextKey, generation == token else { return }
-        do {
-            let songs = try await NeteaseProvider.shared.fetchDailyRecommendSongs()
-            guard !Task.isCancelled, context == appState.dataContextKey, generation == token else { return }
-            daily = songs
-        } catch {
-            guard !Task.isCancelled, context == appState.dataContextKey, generation == token else { return }
-            dailyError = error.ctUserMessage
+    }
+
+    private var playlistSection: some View {
+        let section = playlists.snapshot(for: context)
+        return VStack(alignment: .leading, spacing: 10) {
+            Text("推荐歌单").font(.title3.bold()).accessibilityAddTraits(.isHeader)
+            if section.isLoading, section.items.isEmpty { ProgressView("正在获取推荐歌单…") }
+            if !section.items.isEmpty {
+                playlistGrid(Array(section.items.prefix(typeSize.isAccessibilitySize ? 2 : 4)))
+                if section.items.count > (typeSize.isAccessibilitySize ? 2 : 4) {
+                    NavigationLink {
+                        ScrollView {
+                            playlistGrid(section.items)
+                                .padding(16).frame(maxWidth: 900).frame(maxWidth: .infinity)
+                        }.navigationTitle("推荐歌单")
+                    } label: {
+                        Label("查看全部推荐歌单", systemImage: "music.note.list").frame(minHeight: 44)
+                    }
+                }
+            }
+            if let error = section.error {
+                IOSFailure(message: error.userFacingMessage) { playlistRetry = UUID() }
+            } else if section.items.isEmpty, !section.isLoading {
+                Text("暂无推荐歌单").foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func playlistGrid(_ playlists: [Playlist]) -> some View {
+        if typeSize.isAccessibilitySize {
+            LazyVStack(spacing: 12) {
+                ForEach(playlists) { IOSPlaylistRow(playlist: $0) }
+            }
+        } else {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 128, maximum: 220), spacing: 12)], spacing: 16) {
+                ForEach(playlists) { IOSPlaylistCard(playlist: $0) }
+            }
+        }
+    }
+
+    private var topListSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("排行榜").font(.title3.bold()).accessibilityAddTraits(.isHeader)
+            if topLists.isLoading { ProgressView("正在获取榜单…") }
+            if let error = topLists.errorMessage {
+                IOSFailure(message: error) { topListRetry = UUID() }
+            }
+            ForEach(topLists.lists.prefix(3)) { list in IOSTopListRow(list: list) }
+            if !topLists.lists.isEmpty {
+                NavigationLink {
+                    List(topLists.lists) { list in IOSTopListRow(list: list) }
+                        .navigationTitle("排行榜")
+                } label: {
+                    Label("查看全部榜单", systemImage: "list.number").frame(minHeight: 44)
+                }
+            } else if !topLists.isLoading, topLists.errorMessage == nil {
+                Text("暂无榜单").foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private func loadPlaylists(refresh: Bool) async {
+        await playlists.load(for: context) {
+            if refresh { await provider.invalidateCache(pathPrefix: "/personalized") }
+            return try await provider.fetchRecommendPlaylists()
+        }
+    }
+
+    private func loadDaily(refresh: Bool) async {
+        let context = context
+        guard appState.isLoggedIn else {
+            daily.reset(for: context)
+            return
+        }
+        await daily.load(for: context) {
+            if refresh { await provider.invalidateCache(pathPrefix: "/recommend/songs") }
+            return try await provider.fetchDailyRecommendSongs()
+        }
+    }
+
+    private func loadTopLists(refresh: Bool) async {
+        if refresh { await provider.invalidateCache(pathPrefix: "/toplist") }
+        await topLists.load()
+    }
+}
+
+private struct IOSTopListRow: View {
+    let list: TopList
+    var body: some View {
+        NavigationLink { IOSCollectionView(kind: .playlist(list.id)) } label: {
+            HStack(spacing: 12) {
+                IOSCover(url: list.coverURL, size: 56)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(list.name).foregroundStyle(.primary)
+                    if let frequency = list.updateFrequency {
+                        Text(frequency).font(.caption).foregroundStyle(.secondary)
+                    } else if list.trackCount > 0 {
+                        Text("\(list.trackCount) 首").font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                Spacer(minLength: 0)
+            }.padding(.vertical, 4)
         }
     }
 }
 
 struct IOSSearchView: View {
-    @StateObject private var session = SearchSession()
-    @StateObject private var assist = SearchAssistStore()
+    @ObservedObject var session: SearchSession
+    @ObservedObject var assist: SearchAssistStore
+    @Binding var type: SearchType
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.horizontalSizeClass) private var widthClass
     @State private var clearingHistory = false
     @EnvironmentObject private var appState: AppState
     @EnvironmentObject private var player: PlayerController
-    @State private var type: SearchType = .song
     var body: some View {
         List {
-            Picker("搜索类型", selection: $type) { ForEach(SearchType.allCases, id: \.self) { Text($0.rawValue).tag($0) } }.pickerStyle(.segmented)
+            if typeSize.isAccessibilitySize || (widthClass == .compact && typeSize >= .xxLarge) {
+                typePicker.pickerStyle(.menu)
+            } else {
+                typePicker.pickerStyle(.segmented)
+            }
             if session.isLoading { ProgressView("正在搜索…") }
             if let error = session.errorMessage { IOSFailure(message: error) { session.retry(type: type) } }
             if let result = session.result, !session.isLoading, session.errorMessage == nil {
@@ -158,7 +222,7 @@ struct IOSSearchView: View {
                         }
                     }
                 }
-                if result.hasMore { Button("加载更多") { session.loadMore() }.disabled(session.isLoadingMore) }
+                if result.hasMore, session.paginationError == nil { Button("加载更多") { session.loadMore() }.disabled(session.isLoadingMore) }
                 // 分页状态必须显式渲染：`loadMore()` 用的是 `isLoadingMore`/`paginationError`，
                 // 与整页搜索的 `isLoading`/`errorMessage` 是两套。
                 // 只看后者的话，分页失败时界面上**什么都没有** —— 用户点「加载更多」
@@ -186,10 +250,10 @@ struct IOSSearchView: View {
                     hotSearchSection
                     if assist.history.isEmpty, assist.hotTerms.isEmpty,
                        !assist.isLoadingHot, assist.hotError == nil {
-                        ContentUnavailableView("下一首喜欢，从这里开始", systemImage: "magnifyingglass", description: Text("输入歌曲、歌手、专辑或歌单名称，点击键盘上的搜索"))
+                        ContentUnavailableView("搜索音乐", systemImage: "magnifyingglass", description: Text("输入歌曲、歌手、专辑或歌单名称，点击键盘上的搜索"))
                     }
                 } else {
-                    ContentUnavailableView("下一首喜欢，从这里开始", systemImage: "magnifyingglass", description: Text("输入歌曲、歌手、专辑或歌单名称，点击键盘上的搜索"))
+                    ContentUnavailableView("搜索音乐", systemImage: "magnifyingglass", description: Text("输入歌曲、歌手、专辑或歌单名称，点击键盘上的搜索"))
                 }
             }
         }
@@ -215,6 +279,12 @@ struct IOSSearchView: View {
         .confirmationDialog("清除最近搜索？", isPresented: $clearingHistory, titleVisibility: .visible) {
             Button("清除历史", role: .destructive) { assist.clearHistory() }
         }
+    }
+
+    private var typePicker: some View {
+        Picker("搜索类型", selection: $type) {
+            ForEach(SearchType.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+        }.accessibilityValue(type.rawValue)
     }
 
     /// 热门搜索。`loadHotTerms()` 的三个状态都要渲染 ——

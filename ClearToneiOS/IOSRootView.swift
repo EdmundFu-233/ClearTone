@@ -13,13 +13,13 @@ struct IOSRootView: View {
     @EnvironmentObject private var player: PlayerController
     @State private var selection: IOSTab = .discover
     @State private var showPlayer = false
+    @State private var tabResets: [IOSTab: Int] = [:]
+    @StateObject private var search = SearchSession()
+    @StateObject private var searchAssist = SearchAssistStore()
+    @State private var searchType: SearchType = .song
+
     var body: some View {
-        TabView(selection: $selection) {
-            tab { IOSDiscoverView() }.tabItem { Label("发现", systemImage: "sparkles") }.tag(IOSTab.discover)
-            tab { IOSSearchView() }.tabItem { Label("搜索", systemImage: "magnifyingglass") }.tag(IOSTab.search)
-            tab { IOSLibraryView() }.tabItem { Label("资料库", systemImage: "music.note.list") }.tag(IOSTab.library)
-            tab { IOSSettingsView() }.tabItem { Label("设置", systemImage: "gearshape") }.tag(IOSTab.settings)
-        }
+        tabs
         .modifier(IOSPlayerPresentation(isPresented: $showPlayer))
         .sheet(isPresented: $appState.isLoginPresented) { IOSLoginView().presentationDragIndicator(.visible) }
         .alert("操作失败", isPresented: Binding(get: { appState.lastWriteError != nil }, set: { if !$0 { appState.clearWriteError() } })) {
@@ -28,32 +28,61 @@ struct IOSRootView: View {
         .onOpenURL(perform: handleDeepLink)
     }
 
+    @ViewBuilder
+    private var tabs: some View {
+        if #available(iOS 18, *) {
+            TabView(selection: $selection) {
+                Tab("发现", systemImage: "sparkles", value: .discover) { discoverTab }
+                Tab("搜索", systemImage: "magnifyingglass", value: .search) { searchTab }
+                Tab("资料库", systemImage: "music.note.list", value: .library) { libraryTab }
+                Tab("设置", systemImage: "gearshape", value: .settings) { settingsTab }
+            }
+            .tabViewStyle(.sidebarAdaptable)
+        } else {
+            TabView(selection: $selection) {
+                discoverTab.tabItem { Label("发现", systemImage: "sparkles") }.tag(IOSTab.discover)
+                searchTab.tabItem { Label("搜索", systemImage: "magnifyingglass") }.tag(IOSTab.search)
+                libraryTab.tabItem { Label("资料库", systemImage: "music.note.list") }.tag(IOSTab.library)
+                settingsTab.tabItem { Label("设置", systemImage: "gearshape") }.tag(IOSTab.settings)
+            }
+        }
+    }
+
+    private var discoverTab: some View { tab(.discover) { IOSDiscoverView() } }
+    private var searchTab: some View {
+        tab(.search) { IOSSearchView(session: search, assist: searchAssist, type: $searchType) }
+    }
+    private var libraryTab: some View { tab(.library) { IOSLibraryView() } }
+    private var settingsTab: some View { tab(.settings) { IOSSettingsView() } }
+
     private func handleDeepLink(_ url: URL) {
         guard let link = ClearToneDeepLink(url: url) else { return }
         switch link {
-        case .discover: selection = .discover
-        case .search: selection = .search
-        case .library: selection = .library
-        case .settings: selection = .settings
+        case .discover: openRoot(.discover)
+        case .search: openRoot(.search)
+        case .library: openRoot(.library)
+        case .settings: openRoot(.settings)
         case .nowPlaying: showPlayer = true
         }
     }
 
-    private func tab<Content: View>(@ViewBuilder content: () -> Content) -> some View {
-        // **不要**给这里的 NavigationStack 加 `.id(appState.dataContextKey)`。
-        //
-        // 曾用它做「换号后重建导航栈」，但在 iOS 26.4 / 27.0 上，只要
-        // dataContextKey 在某个 tab 首次显示之前变过（冷启动恢复登录态就会），
-        // 之后再点那个 tab 会失败：要么没反应，要么落到「发现」，
-        // 而其它 tab 正常 —— 实测「资料库点不开」就是它。
-        // 账号快照的清理改由快照页自己负责（见 `IOSSongListView` 的 onChange）。
+    private func openRoot(_ target: IOSTab) {
+        showPlayer = false
+        tabResets[target, default: 0] += 1
+        selection = target
+    }
+
+    private func tab<Content: View>(_ tab: IOSTab, @ViewBuilder content: () -> Content) -> some View {
         NavigationStack { content() }
+            // An explicit shortcut opens the tab root. Resizing and account changes preserve the stack.
+            .id(tabResets[tab, default: 0])
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 if player.currentSong != nil {
                     IOSMiniPlayer { showPlayer = true }.padding(.horizontal, 12).padding(.bottom, 6)
                 }
             }
     }
+
 }
 
 private struct IOSPlayerPresentation: ViewModifier {
@@ -73,27 +102,34 @@ private struct IOSMiniPlayer: View {
     @EnvironmentObject private var player: PlayerController
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @State private var elapsed: Double = 0
+    @Environment(\.dynamicTypeSize) private var typeSize
     let open: () -> Void
     var body: some View {
         if let song = player.currentSong {
             VStack(spacing: 0) {
-                HStack(spacing: 8) {
+                let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 2)) : AnyLayout(HStackLayout(spacing: 8))
+                layout {
                     Button(action: open) {
                         HStack(spacing: 10) {
                             IOSCover(url: song.coverURL, size: 44, cornerRadius: 12)
                             VStack(alignment: .leading, spacing: 3) {
-                                Text(song.title).font(.subheadline.weight(.semibold)).lineLimit(1)
+                                Text(song.title).font(.subheadline.weight(.semibold)).lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
                                 Text(status(song)).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                             }
                             Spacer(minLength: 0)
                         }.contentShape(Rectangle()).frame(minHeight: 48)
                     }.buttonStyle(.plain).accessibilityLabel("打开正在播放，\(song.title)，\(status(song))")
-                    Button { player.togglePlayPause() } label: {
-                        Image(systemName: player.playbackState.isPlayIntentActive ? "pause.fill" : "play.fill").font(.title3).frame(width: 44, height: 44)
-                    }.accessibilityLabel(player.playbackState.isPlayIntentActive ? "暂停" : "播放")
-                    Button { player.next() } label: {
-                        Image(systemName: "forward.end.fill").font(.title3).frame(width: 44, height: 44)
-                    }.accessibilityLabel("下一首")
+                    HStack(spacing: 8) {
+                        Button { player.togglePlayPause() } label: {
+                            Image(systemName: player.playbackState.isPlayIntentActive ? "pause.fill" : "play.fill")
+                                .font(.title3).frame(width: 44, height: 44).contentShape(Rectangle())
+                        }.accessibilityLabel(player.playbackState.isPlayIntentActive ? "暂停" : "播放")
+                        Button { player.next() } label: {
+                            Image(systemName: "forward.end.fill").font(.title3)
+                                .frame(width: 44, height: 44).contentShape(Rectangle())
+                        }.accessibilityLabel("下一首").disabled(!player.queue.hasNext)
+                    }
+
                 }.padding(8)
                 GeometryReader { proxy in
                     Capsule().fill(IOSTheme.accent).frame(width: proxy.size.width * progress)
@@ -123,22 +159,28 @@ private struct IOSMiniPlayer: View {
 
 struct IOSSongRow: View {
     let song: Song
+    @Environment(\.dynamicTypeSize) private var typeSize
     var play: () -> Void
     @EnvironmentObject private var appState: AppState
     @EnvironmentObject private var player: PlayerController
+    private var isCurrent: Bool { player.currentSong?.id == song.id && player.currentSong?.source == song.source }
+
     var body: some View {
         HStack {
             Button(action: play) {
                 HStack(spacing: 12) {
                     IOSCover(url: song.coverURL)
                     VStack(alignment: .leading, spacing: 4) {
-                        Text(song.title).foregroundStyle(.primary).lineLimit(2)
-                        Text(song.artistNames).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                        Text(song.title).foregroundStyle(.primary).lineLimit(typeSize.isAccessibilitySize ? nil : 2)
+                        Text(song.artistNames).font(.caption).foregroundStyle(.secondary).lineLimit(typeSize.isAccessibilitySize ? nil : 1)
                     }
                     Spacer(minLength: 0)
-                    if player.currentSong?.id == song.id, player.currentSong?.source == song.source { Image(systemName: player.playbackState.isPlayIntentActive ? "waveform" : "pause.fill").foregroundStyle(IOSTheme.accent).accessibilityLabel("当前歌曲") }
+                    if isCurrent { Image(systemName: player.playbackState.isPlayIntentActive ? "waveform" : "pause.fill").foregroundStyle(IOSTheme.accent).accessibilityLabel("当前歌曲") }
                 }.contentShape(Rectangle())
-            }.buttonStyle(.plain).frame(minHeight: 56).accessibilityLabel("播放，\(song.title)，\(song.artistNames)")
+            }.buttonStyle(.plain).frame(minHeight: 56)
+                .disabled(!song.isPlayable)
+                .accessibilityLabel("\(song.title)，\(song.artistNames)")
+                .accessibilityValue(isCurrent ? "当前歌曲" : (song.isPlayable ? "" : "不可播放"))
             Menu {
                 Button("下一首播放", systemImage: "text.line.first.and.arrowtriangle.forward") { player.insertNext(song) }
                 Button("加入队列", systemImage: "text.badge.plus") { player.appendToQueue(song) }
@@ -171,13 +213,14 @@ struct IOSSongRow: View {
 
 struct IOSPlaylistRow: View {
     let playlist: Playlist
+    @Environment(\.dynamicTypeSize) private var typeSize
     var body: some View {
         NavigationLink { IOSCollectionView(kind: .playlist(playlist.id)) } label: {
             HStack(spacing: 12) {
                 IOSCover(url: playlist.coverURL, size: 56)
                 VStack(alignment: .leading, spacing: 5) {
-                    Text(playlist.name).lineLimit(2)
-                    Text(playlist.creatorName ?? "网易云音乐").font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    Text(playlist.name).lineLimit(typeSize.isAccessibilitySize ? nil : 2)
+                    Text(playlist.creatorName ?? "网易云音乐").font(.caption).foregroundStyle(.secondary).lineLimit(typeSize.isAccessibilitySize ? nil : 1)
                 }
             }.padding(.vertical, 3)
         }

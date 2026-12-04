@@ -1,5 +1,7 @@
 #include "App/AppState.h"
 
+#include <QScopeGuard>
+
 #include "Core/ClearToneConstants.h"
 #include "Core/Logging/CTLog.h"
 #include "Core/Persistence/PersistenceStore.h"
@@ -294,7 +296,7 @@ Task<void> AppState::restoreLoginState()
     if (!m_account) m_account = PersistenceStore::shared().loadCachedAccount();
     PlayerController::shared().setAccountIsVIP(m_account && m_account->isVIP);
 
-    if (m_likedSongs.isEmpty()) {
+    if (m_likedSongs.isEmpty() && ownsLibraryCache()) {
         const QList<Song> cachedSongs = PersistenceStore::shared().loadCachedLikedSongs();
         const QStringList cachedIDs = PersistenceStore::shared().loadCachedLikedSongIDs();
         applyLikedSongs(cachedSongs, cachedIDs.isEmpty() ? std::nullopt : std::make_optional(cachedIDs));
@@ -311,8 +313,10 @@ Task<void> AppState::restoreLoginState()
         notifyChanged();
     }
 
+    const int generation = m_accountGeneration;
     try {
         const auto info = co_await m_provider->fetchAccountInfo(CancellationToken::none());
+        if (generation != m_accountGeneration) co_return;
         if (info) {
             applyAccount(*info);
         } else {
@@ -322,6 +326,7 @@ Task<void> AppState::restoreLoginState()
     } catch (const MusicException& error) {
         CTLog::security().warn(
             QStringLiteral("恢复登录态失败: %1").arg(CTLog::sanitize(error.message())));
+        if (generation != m_accountGeneration) co_return;
         if (!m_account) {
             m_isLoggedIn = false;
             notifyChanged();
@@ -355,9 +360,9 @@ Task<void> AppState::performLogout()
 
 void AppState::applyAccount(const AccountInfo& info)
 {
+    if (!m_account || m_account->userID != info.userID) resetAccountLibrary();
     m_account = info;
     m_isLoggedIn = true;
-    m_accountGeneration += 1;
     m_needsReLogin = false;
     notifyDataContextChanged();
     PlayerController::shared().setAccountIsVIP(info.isVIP);
@@ -369,39 +374,76 @@ void AppState::applyAccount(const AccountInfo& info)
 
 void AppState::clearSession(bool clearLikedCache)
 {
+    if (clearLikedCache && ownsLibraryCache()) {
+        auto& store = PersistenceStore::shared();
+        store.clearCachedLikedSongs();
+        store.clearCachedUserPlaylists();
+        store.removeSetting(QStringLiteral("cachedLibraryOwner"));
+    }
     m_account.reset();
     m_isLoggedIn = false;
+    PlayerController::shared().setAccountIsVIP(false);
+    resetAccountLibrary();
+    notifyDataContextChanged();
+    PersistenceStore::shared().clearCachedAccount();
+}
+
+void AppState::resetAccountLibrary()
+{
+    ++m_accountGeneration;
     m_likeWriteCooldownUntil.reset();
     m_likesWriteError.clear();
+    m_lastWriteError.clear();
     m_likeRequestsInFlight.clear();
-    PlayerController::shared().setAccountIsVIP(false);
     m_hasLoadedLikes = false;
     m_hasLoadedLikedSongs = false;
     m_likedIDs.clear();
     m_likedSongs.clear();
-    m_likesVersion += 1;
-    m_accountGeneration += 1;
-    m_userPlaylistsToken = QUuid::createUuid();
+    ++m_likesVersion;
     m_userPlaylists.clear();
     m_isLoadingUserPlaylists = false;
-    notifyDataContextChanged();
-    PersistenceStore::shared().clearCachedAccount();
-    if (clearLikedCache) {
-        PersistenceStore::shared().clearCachedLikedSongs();
-        PersistenceStore::shared().clearCachedUserPlaylists();
+    m_userPlaylistsLoadError.clear();
+    m_isLoadingLikedSongs = false;
+    m_likedSongsLoadError.clear();
+}
+
+bool AppState::ownsLibraryCache() const
+{
+    return m_account && !m_account->userID.isEmpty()
+        && PersistenceStore::shared().loadSetting(QStringLiteral("cachedLibraryOwner")).toString() == m_account->userID;
+}
+
+bool AppState::claimLibraryCache()
+{
+    if (!m_account || m_account->userID.isEmpty()) return false;
+    if (!ownsLibraryCache()) {
+        auto& store = PersistenceStore::shared();
+        store.clearCachedLikedSongs();
+        store.clearCachedUserPlaylists();
+        store.saveSetting(QStringLiteral("cachedLibraryOwner"), m_account->userID);
     }
+    return true;
+}
+
+void AppState::persistUserPlaylists()
+{
+    ++m_playlistWriteRevision;
+    if (claimLibraryCache()) PersistenceStore::shared().saveCachedUserPlaylists(m_userPlaylists);
 }
 
 Task<std::optional<Playlist>> AppState::createPlaylist(const QString& name, bool isPrivate)
 {
     if (!canPerformWrite()) co_return std::nullopt;
+    const int generation = m_accountGeneration;
     try {
         const Playlist created = co_await m_social->createPlaylist(name, isPrivate, CancellationToken::none());
+        if (generation != m_accountGeneration) co_return std::nullopt;
         m_userPlaylists.prepend(created);
         notifyChanged();
-        PersistenceStore::shared().saveCachedUserPlaylists(m_userPlaylists);
+        persistUserPlaylists();
         co_return created;
     } catch (const MusicException& error) {
+        if (generation != m_accountGeneration) co_return std::nullopt;
         CTLog::general().error(QStringLiteral("创建歌单失败: %1").arg(CTLog::sanitize(error.message())));
         m_lastWriteError = error.userFacingMessage();
         notifyChanged();
@@ -412,18 +454,21 @@ Task<std::optional<Playlist>> AppState::createPlaylist(const QString& name, bool
 Task<bool> AppState::deletePlaylist(const Playlist& playlist)
 {
     if (!canPerformWrite()) co_return false;
+    const int generation = m_accountGeneration;
     try {
         co_await m_social->deletePlaylist(playlist.id, CancellationToken::none());
+        if (generation != m_accountGeneration) co_return false;
         for (int i = m_userPlaylists.size() - 1; i >= 0; --i) {
             if (m_userPlaylists[i].id == playlist.id) m_userPlaylists.removeAt(i);
         }
         notifyChanged();
-        PersistenceStore::shared().saveCachedUserPlaylists(m_userPlaylists);
+        persistUserPlaylists();
         if (m_selectedPlaylistID && *m_selectedPlaylistID == playlist.id) {
             setCurrentPage(Page::MyMusic);
         }
         co_return true;
     } catch (const MusicException& error) {
+        if (generation != m_accountGeneration) co_return false;
         CTLog::general().error(QStringLiteral("删除歌单失败: %1").arg(CTLog::sanitize(error.message())));
         m_lastWriteError = error.userFacingMessage();
         notifyChanged();
@@ -434,8 +479,10 @@ Task<bool> AppState::deletePlaylist(const Playlist& playlist)
 Task<bool> AppState::renamePlaylist(const Playlist& playlist, const QString& name)
 {
     if (!canPerformWrite()) co_return false;
+    const int generation = m_accountGeneration;
     try {
         co_await m_social->updatePlaylistName(playlist.id, name, CancellationToken::none());
+        if (generation != m_accountGeneration) co_return false;
         for (Playlist& item : m_userPlaylists) {
             if (item.id == playlist.id) {
                 item.name = name;
@@ -443,9 +490,10 @@ Task<bool> AppState::renamePlaylist(const Playlist& playlist, const QString& nam
                 break;
             }
         }
-        PersistenceStore::shared().saveCachedUserPlaylists(m_userPlaylists);
+        persistUserPlaylists();
         co_return true;
     } catch (const MusicException& error) {
+        if (generation != m_accountGeneration) co_return false;
         CTLog::general().error(QStringLiteral("重命名歌单失败: %1").arg(CTLog::sanitize(error.message())));
         m_lastWriteError = error.userFacingMessage();
         notifyChanged();
@@ -456,23 +504,26 @@ Task<bool> AppState::renamePlaylist(const Playlist& playlist, const QString& nam
 Task<bool> AppState::modifyPlaylist(const Playlist& playlist, const QStringList& songIDs, bool add)
 {
     if (!canPerformWrite() || songIDs.isEmpty()) co_return false;
+    const int generation = m_accountGeneration;
     try {
         if (add) {
             co_await m_social->addSongsToPlaylist(playlist.id, songIDs, CancellationToken::none());
         } else {
             co_await m_social->removeSongsFromPlaylist(playlist.id, songIDs, CancellationToken::none());
         }
+        if (generation != m_accountGeneration) co_return false;
         m_sessionOwner->clearCache();
         for (Playlist& item : m_userPlaylists) {
             if (item.id == playlist.id) {
                 item.trackCount = qMax(0, item.trackCount + (add ? songIDs.size() : -songIDs.size()));
                 notifyChanged();
-                PersistenceStore::shared().saveCachedUserPlaylists(m_userPlaylists);
+                persistUserPlaylists();
                 break;
             }
         }
         co_return true;
     } catch (const MusicException& error) {
+        if (generation != m_accountGeneration) co_return false;
         CTLog::general().error(QStringLiteral("%1歌曲失败: %2")
                                    .arg(add ? QStringLiteral("添加") : QStringLiteral("移除"),
                                        CTLog::sanitize(error.message())));
@@ -499,67 +550,75 @@ bool AppState::isLiked(const QString& songID) const { return m_likedIDs.contains
 
 Task<void> AppState::loadLikedSongs(bool force)
 {
-    if (!m_isLoggedIn) co_return;
+    if (!m_isLoggedIn || m_isLoadingLikedSongs || !m_likeRequestsInFlight.isEmpty()) co_return;
     if (m_hasLoadedLikes && m_hasLoadedLikedSongs && !force) co_return;
     const int generation = m_accountGeneration;
-    const QString dataContext = dataContextKey();
+    const int writeRevision = m_likedWriteRevision;
+    m_isLoadingLikedSongs = true;
+    m_likedSongsLoadError.clear();
+    auto finish = qScopeGuard([this, generation] {
+        if (generation != m_accountGeneration) return;
+        m_isLoadingLikedSongs = false;
+        notifyChanged();
+    });
+    notifyChanged();
     try {
         const QStringList ids = co_await m_provider->fetchLikedSongIDs(CancellationToken::none());
-        if (generation != m_accountGeneration || dataContext != dataContextKey()) co_return;
-        applyLikedSongs(PersistenceStore::shared().loadCachedLikedSongs(), ids);
-        PersistenceStore::shared().saveCachedLikedSongIDs(ids);
+        if (generation != m_accountGeneration || writeRevision != m_likedWriteRevision) co_return;
+        if (m_likedSongs.isEmpty() && ownsLibraryCache())
+            applyLikedSongs(PersistenceStore::shared().loadCachedLikedSongs(), ids);
+        else
+            applyLikedSongs(m_likedSongs, ids);
+        if (claimLibraryCache()) PersistenceStore::shared().saveCachedLikedSongIDs(ids);
         m_hasLoadedLikes = true;
 
         const QList<Song> songs = co_await m_provider->fetchLikedSongs(CancellationToken::none());
-        if (generation != m_accountGeneration || dataContext != dataContextKey()) co_return;
+        if (generation != m_accountGeneration || writeRevision != m_likedWriteRevision) co_return;
         applyLikedSongs(songs, ids);
-        PersistenceStore::shared().saveCachedLikedSongs(songs);
+        if (claimLibraryCache()) PersistenceStore::shared().saveCachedLikedSongs(songs);
         m_hasLoadedLikedSongs = true;
     } catch (const MusicException& error) {
+        if (generation != m_accountGeneration || writeRevision != m_likedWriteRevision) co_return;
+        m_likedSongsLoadError = error.userFacingMessage();
         CTLog::general().error(QStringLiteral("加载喜欢的歌曲失败: %1").arg(CTLog::sanitize(error.message())));
     }
 }
 
 Task<void> AppState::loadUserPlaylists()
 {
-    const QUuid token = QUuid::createUuid();
-    m_userPlaylistsToken = token;
+    if (!m_isLoggedIn || m_isLoadingUserPlaylists) co_return;
     const int generation = m_accountGeneration;
-    if (!m_isLoggedIn) {
-        m_userPlaylists.clear();
+    const int writeRevision = m_playlistWriteRevision;
+    if (m_userPlaylists.isEmpty() && ownsLibraryCache())
+        m_userPlaylists = PersistenceStore::shared().loadCachedUserPlaylists();
+    m_isLoadingUserPlaylists = true;
+    m_userPlaylistsLoadError.clear();
+    auto finish = qScopeGuard([this, generation] {
+        if (generation != m_accountGeneration) return;
+        m_isLoadingUserPlaylists = false;
         notifyChanged();
-        co_return;
-    }
-    if (m_userPlaylists.isEmpty()) {
-        const QList<Playlist> cached = PersistenceStore::shared().loadCachedUserPlaylists();
-        if (m_userPlaylistsToken != token) co_return;
-        m_userPlaylists = cached;
-        notifyChanged();
-    }
-    m_isLoadingUserPlaylists = m_userPlaylists.isEmpty();
+    });
     notifyChanged();
     try {
         const QList<Playlist> loaded = co_await m_provider->fetchUserPlaylists(CancellationToken::none());
-        if (m_userPlaylistsToken != token || generation != m_accountGeneration) co_return;
+        if (generation != m_accountGeneration || writeRevision != m_playlistWriteRevision) co_return;
         m_userPlaylists = loaded;
-        notifyChanged();
-        PersistenceStore::shared().saveCachedUserPlaylists(loaded);
+        if (claimLibraryCache()) PersistenceStore::shared().saveCachedUserPlaylists(loaded);
     } catch (const MusicException& error) {
-        if (m_userPlaylistsToken != token) co_return;
+        if (generation != m_accountGeneration || writeRevision != m_playlistWriteRevision) co_return;
+        m_userPlaylistsLoadError = error.userFacingMessage();
         CTLog::general().error(QStringLiteral("加载歌单失败: %1").arg(CTLog::sanitize(error.message())));
-    }
-    if (m_userPlaylistsToken == token) {
-        m_isLoadingUserPlaylists = false;
-        notifyChanged();
     }
 }
 
 Task<bool> AppState::toggleLike(const Song& song)
 {
-    if (song.source != SongSource::Netease || !m_isLoggedIn) co_return false;
+    if (song.source != SongSource::Netease || !canPerformWrite()) co_return false;
     if (isLikeWriteCoolingDown()) co_return m_likedIDs.contains(song.id);
     if (m_likeRequestsInFlight.contains(song.id)) co_return m_likedIDs.contains(song.id);
     m_likeRequestsInFlight.insert(song.id);
+    const int generation = m_accountGeneration;
+    ++m_likedWriteRevision;
 
     const bool wasLiked = m_likedIDs.contains(song.id);
     updateLikedID(song.id, !wasLiked);
@@ -573,13 +632,17 @@ Task<bool> AppState::toggleLike(const Song& song)
 
     try {
         co_await m_provider->likeSong(song.id, !wasLiked, CancellationToken::none());
-        PersistenceStore::shared().saveCachedLikedSongIDs(m_likedIDs.values());
-        PersistenceStore::shared().saveCachedLikedSongs(m_likedSongs);
+        if (generation != m_accountGeneration) co_return false;
+        if (claimLibraryCache()) {
+            PersistenceStore::shared().saveCachedLikedSongIDs(m_likedIDs.values());
+            PersistenceStore::shared().saveCachedLikedSongs(m_likedSongs);
+        }
         m_likesWriteError.clear();
         m_likeRequestsInFlight.remove(song.id);
         notifyChanged();
         co_return !wasLiked;
     } catch (const MusicException& error) {
+        if (generation != m_accountGeneration) co_return false;
         CTLog::general().error(QStringLiteral("收藏操作失败: %1").arg(CTLog::sanitize(error.message())));
         updateLikedID(song.id, wasLiked);
         QList<Song> reverted;
@@ -589,8 +652,10 @@ Task<bool> AppState::toggleLike(const Song& song)
         if (wasLiked) reverted.prepend(song);
         m_likedSongs = reverted;
         notifyChanged();
-        PersistenceStore::shared().saveCachedLikedSongIDs(m_likedIDs.values());
-        PersistenceStore::shared().saveCachedLikedSongs(m_likedSongs);
+        if (claimLibraryCache()) {
+            PersistenceStore::shared().saveCachedLikedSongIDs(m_likedIDs.values());
+            PersistenceStore::shared().saveCachedLikedSongs(m_likedSongs);
+        }
         m_lastWriteError = error.userFacingMessage();
         notifyChanged();
         if (isWriteThrottled(error)) {

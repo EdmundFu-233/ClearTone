@@ -45,6 +45,11 @@ final class CoverImageThreadSafetyTests: XCTestCase {
             bytesPerRow: 0, bitsPerPixel: 0
         )!
         rep.size = NSSize(width: CGFloat(pixels), height: CGFloat(pixels))
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+        NSColor.red.setFill()
+        NSRect(origin: .zero, size: rep.size).fill()
+        NSGraphicsContext.restoreGraphicsState()
         let image = NSImage(size: rep.size)
         image.addRepresentation(rep)
         return image
@@ -170,14 +175,32 @@ final class CoverImageThreadSafetyTests: XCTestCase {
     func testAvatarIsBakedNotLazy() {
         let raw = makeSolidImage(pixels: 200)
         let baked = CoverLoader.bakeCircular(raw, pointSize: 40)
-        let side = 80   // pointSize * 2
-        XCTAssertEqual(baked.size.width, CGFloat(side), accuracy: 0.5)
+        XCTAssertEqual(baked.size, NSSize(width: 40, height: 40))
+        XCTAssertEqual(baked.representations.first?.pixelsWide, 80)
         XCTAssertEqual(baked.representations.count, 1, "应当只有一个已烘焙的位图表示")
 
         // 重复绘制不得产生新表示（惰性 drawingHandler 每次绘制都会重跑闭包）
         let before = baked.representations.count
         for _ in 0..<5 { baked.draw(in: NSRect(x: 0, y: 0, width: 80, height: 80)) }
         XCTAssertEqual(baked.representations.count, before)
+    }
+
+    func testAvatarDisplaySizeDoesNotChangeCachedBitmap() throws {
+        let raw = makeSolidImage(pixels: 200)
+        let bucket = CoverLoader.quantizedPointSize(28)
+        let cached = CoverLoader.bakeCircular(raw, pointSize: bucket)
+        let small = CoverLoader.avatarForDisplay(cached, pointSize: 28)
+        let large = CoverLoader.avatarForDisplay(cached, pointSize: 36)
+
+        XCTAssertEqual(small.size, NSSize(width: 28, height: 28))
+        XCTAssertEqual(large.size, NSSize(width: 36, height: 36))
+        XCTAssertEqual(cached.size.width, bucket)
+        for image in [cached, small, large] {
+            let bitmap = try XCTUnwrap(image.representations.first as? NSBitmapImageRep)
+            XCTAssertEqual(bitmap.size, image.size)
+            XCTAssertEqual(bitmap.pixelsWide, Int(bucket * 2))
+            XCTAssertNotEqual(bitmap.colorAt(x: Int(bucket), y: Int(bucket))?.alphaComponent, 0)
+        }
     }
 
     /// 圆形裁剪必须真的执行：四角透明、中心不透明。

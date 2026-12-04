@@ -8,6 +8,8 @@ options:
 
 settings:
   base:
+    MARKETING_VERSION: 27.2.0
+    CURRENT_PROJECT_VERSION: 1
     # iOS App 与 Widget 扩展必须共享同一个前缀（扩展的 bundle ID 必须是
     # `<宿主 bundle ID>.<后缀>`）。deploy-ios.sh 会覆盖这个变量来复用设备上
     # 已注册的 App ID，因此两处都要从同一个值推导，不能各写一份字面量。
@@ -42,7 +44,7 @@ targets:
               public.filename-extension: [cleartonesong]
         # **版本号必须指向 build setting，不能写字面量。**
         # XcodeGen 不写这两项时会自己填 `1.0` / `1`，于是 Info.plist 里的
-        # 值与 `MARKETING_VERSION: 27.1.1` 永远对不上 —— 关于"装的是哪个版本"
+        # 值与 `MARKETING_VERSION` 永远对不上 —— 关于"装的是哪个版本"
         # 的结论只能靠猜。
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
@@ -77,8 +79,6 @@ targets:
         GENERATE_INFOPLIST_FILE: YES
         INFOPLIST_KEY_NSHumanReadableCopyright: "© 2026 ClearTone"
         INFOPLIST_KEY_LSApplicationCategoryType: "public.app-category.music"
-        CURRENT_PROJECT_VERSION: 1
-        MARKETING_VERSION: 27.1.1
         SWIFT_STRICT_CONCURRENCY: complete
         ENABLE_USER_SCRIPT_SANDBOXING: NO
       configs:
@@ -108,13 +108,14 @@ targets:
       - path: ClearTone/App/SettingsStore.swift
       - path: ClearTone/Rendering/SpectrumAnalyzer.swift
       - path: ClearTone/DesignSystem/CTDesignSystem.swift
+      - path: ClearTone/DesignSystem/PlaybackTimeObserver.swift
       - path: ClearTone/DesignSystem/L10n.swift
       - path: ClearTone/Resources/Assets.xcassets
     info:
       path: ClearToneiOS/Info.plist
       properties:
         # 与 macOS 同理：不显式声明的话 XcodeGen 会填 `1.0` / `1`，
-        # 与 `MARKETING_VERSION: 27.1.1` 对不上。
+        # 与 `MARKETING_VERSION` 对不上。
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         # 与 macOS 一致：不引入任何 ATS 全局例外。
@@ -147,8 +148,6 @@ targets:
         # 在 Xcode 选择自己的 Personal Team，不继承 macOS 的团队或 entitlement。
         DEVELOPMENT_TEAM: ""
         GENERATE_INFOPLIST_FILE: YES
-        CURRENT_PROJECT_VERSION: 1
-        MARKETING_VERSION: 27.1.1
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         SUPPORTS_MACCATALYST: NO
         SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD: NO
@@ -189,8 +188,6 @@ targets:
         CODE_SIGN_IDENTITY: "Apple Development"
         DEVELOPMENT_TEAM: ""
         GENERATE_INFOPLIST_FILE: YES
-        CURRENT_PROJECT_VERSION: 1
-        MARKETING_VERSION: 27.1.1
         SKIP_INSTALL: YES
         APPLICATION_EXTENSION_API_ONLY: YES
 

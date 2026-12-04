@@ -7,9 +7,9 @@ struct SearchView: View {
     @Environment(\.colorScheme) var colorScheme
 
     /// 搜索状态机（草稿/已提交分离 + 在途请求代次隔离），见 SearchSession
-    @StateObject private var session = SearchSession()
+    @ObservedObject var session: SearchSession
+    @Binding var searchType: SearchType
     @StateObject private var assist = SearchAssistStore()
-    @State private var searchType: SearchType = .song
     @State private var isShowingAssist = false
     @FocusState private var isFieldFocused: Bool
 
@@ -37,6 +37,8 @@ struct SearchView: View {
                     SearchResultList(
                         result: result,
                         type: session.displayType,
+                        isLoadingMore: session.isLoadingMore,
+                        paginationError: session.paginationError,
                         onLoadMore: { session.loadMore() }
                     )
                 }
@@ -50,20 +52,13 @@ struct SearchView: View {
         }
         .background(CTColors.background(for: colorScheme))
         .onAppear {
-            // 工具栏的搜索框与 `appState.searchQuery` 双向绑定，所以这里能直接读到
-            // 「用户在工具栏里敲了什么」。
-            //
-            // 不要清空它：清空会让工具栏的输入框在离开搜索页后又变空，
-            // 而搜索页里还留着上次的关键词 —— 界面与状态对不上。
-            // 只有当它与已提交的查询不同时才需要发起新查询。
-            let incoming = appState.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !incoming.isEmpty else { return }
-            if session.activeQuery != incoming {
-                session.draftQuery = incoming
-                submit()
-            } else {
-                session.draftQuery = incoming
-            }
+            guard let incoming = appState.pendingToolbarSearch else { return }
+            appState.pendingToolbarSearch = nil
+            session.draftQuery = incoming
+            if session.activeQuery != incoming || session.result == nil { submit() }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .cleartoneFocusSearch)) { _ in
+            isFieldFocused = true
         }
         .onDisappear {
             session.cancelInFlight()
@@ -85,7 +80,13 @@ struct SearchView: View {
                     .textFieldStyle(.plain)
                     .focused($isFieldFocused)
                     .onSubmit { submit() }
+                    .onKeyPress(.escape) {
+                        guard isShowingAssist else { return .ignored }
+                        closeAssist()
+                        return .handled
+                    }
                     .onChange(of: session.draftQuery) { _, newValue in
+                        appState.searchQuery = newValue
                         // 只在获得焦点时展示下拉，避免切页后残留一个浮层
                         isShowingAssist = isFieldFocused
                         if isFieldFocused { assist.querySuggestions(newValue) }
@@ -161,14 +162,9 @@ struct SearchView: View {
 
     // MARK: - 动作
 
-    /// 收起联想下拉。面板的关闭按钮与 Esc 都走这里。
-    ///
-    /// 必须连输入框焦点一起撤掉：面板的显示条件是 `isShowingAssist`，
-    /// 而它由 `draftQuery` 的 onChange 同步成 `isFieldFocused` ——
-    /// 焦点还在的话，用户接着打字面板会立刻弹回来。
     private func closeAssist() {
         isShowingAssist = false
-        isFieldFocused = false
+        isFieldFocused = true
     }
 
     private func submit() {
@@ -187,8 +183,8 @@ struct SearchView: View {
         case .song:
             // 歌曲联想只给 id 和简要信息，拉详情再播
             session.draftQuery = suggestion.title
-            searchType = .song
-            submit()
+            if searchType == .song { submit() }
+            else { searchType = .song }
         case .artist:
             appState.openArtist(suggestion.targetID)
         case .album:
@@ -202,6 +198,8 @@ struct SearchView: View {
 struct SearchResultList: View {
     let result: SearchResult
     let type: SearchType
+    let isLoadingMore: Bool
+    let paginationError: String?
     let onLoadMore: () -> Void
     @EnvironmentObject var player: PlayerController
     @EnvironmentObject var appState: AppState
@@ -246,6 +244,17 @@ struct SearchResultList: View {
                         .onAppear { triggerLoadMoreIfNeeded(playlist.id) }
                     }
                 }
+
+                if isLoadingMore {
+                    ProgressView("正在加载更多…").padding(CTSpacing.md)
+                } else if let paginationError {
+                    HStack {
+                        Text(paginationError).foregroundStyle(.secondary)
+                        Button("重试加载更多", action: onLoadMore)
+                    }.padding(CTSpacing.md)
+                } else if result.hasMore {
+                    Button("加载更多", action: onLoadMore).padding(CTSpacing.md)
+                }
             }
             .padding(.bottom, CTSpacing.xl)
         }
@@ -270,7 +279,7 @@ struct SearchResultList: View {
     /// 滚到最后一项就加载下一页 —— 此前只有单曲分支接了 onLoadMore，
     /// 于是歌手/专辑/歌单永远停在第一页 30 条。
     private func triggerLoadMoreIfNeeded(_ id: String) {
-        guard result.hasMore else { return }
+        guard result.hasMore, paginationError == nil, !isLoadingMore else { return }
         switch type {
         case .song: if id == result.songs.last?.id { onLoadMore() }
         case .artist: if id == result.artists.last?.id { onLoadMore() }

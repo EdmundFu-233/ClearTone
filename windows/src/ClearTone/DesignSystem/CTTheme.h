@@ -10,6 +10,7 @@ namespace ct {
 class CTTheme {
 public:
     static void apply(CTThemeMode mode);
+    static void refreshSystemPreferences();
     static QIcon icon(const QString& glyph, const QColor& color = QColor());
 };
 
@@ -41,6 +42,12 @@ public:
     static QColor accent();
     static QColor border();
     static QColor accentSoft();
+    static QColor selectedText();
+    static QColor onAccent();
+    static QColor focus();
+    static QColor immersiveText();
+    static QColor immersiveSecondary();
+    static bool highContrast();
 };
 
 class CTSpacing {

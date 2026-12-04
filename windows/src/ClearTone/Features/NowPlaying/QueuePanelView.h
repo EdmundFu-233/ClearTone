@@ -3,6 +3,7 @@
 #include "Core/Async.h"
 
 #include <QHash>
+#include <QUuid>
 #include <QPixmap>
 #include <QPointer>
 #include <QSet>
@@ -13,6 +14,7 @@
 class QHideEvent;
 class QLabel;
 class QListWidget;
+class QPushButton;
 
 namespace ct {
 
@@ -28,24 +30,28 @@ public:
 protected:
     void showEvent(QShowEvent* event) override;
     void hideEvent(QHideEvent* event) override;
+    void changeEvent(QEvent* event) override;
 
 private:
     static Task<void> fetchCoverAsync(QPointer<QueuePanelView> self, QString url,
         quint64 generation, CancellationToken token);
     void scheduleRefresh(bool structureChanged);
     void refresh();
-    void updateSelectionOnly();
     void activateRow(int row);
     void showContextMenu(const QPoint& position);
-    void moveItem(int row, int delta);
+    void moveItem(const QUuid& id, int delta);
+    void confirmClear();
+    void refreshRowStates();
+    int rowHeight() const;
 
     QLabel* m_countText = nullptr;
     QListWidget* m_list = nullptr;
+    QPushButton* m_clear = nullptr;
     QLabel* m_emptyText = nullptr;
     bool m_refreshScheduled = false;
     bool m_pendingStructureRefresh = false;
     bool m_dirtyWhileHidden = true;
-    bool m_syncing = false;
+    QUuid m_selectedID;
     QHash<QString, QPixmap> m_rowPixmaps;
     QSet<QString> m_inFlightCovers;
     quint64 m_coverGeneration = 0;

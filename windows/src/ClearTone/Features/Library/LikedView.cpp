@@ -70,6 +70,10 @@ LikedView::LikedView(QWidget* parent)
     headerLayout->addWidget(m_playAll, 0, Qt::AlignVCenter);
     root->addWidget(header);
 
+    m_feedback = new QWidget(this);
+    m_feedbackLayout = new QVBoxLayout(m_feedback);
+    m_feedbackLayout->setContentsMargins(CTSpacing::Xl, 0, CTSpacing::Xl, CTSpacing::Sm);
+    root->addWidget(m_feedback);
     m_host = new QWidget(this);
     m_hostLayout = new QVBoxLayout(m_host);
     m_hostLayout->setContentsMargins(CTSpacing::Xl, 0, CTSpacing::Xl, CTSpacing::Xl);
@@ -120,24 +124,30 @@ void LikedView::handleAppChange()
     const QString key = app.dataContextKey();
     const int version = app.likesVersion();
     const bool loggedIn = app.isLoggedIn();
-    if (key == m_lastDataContextKey && version == m_lastLikesVersion && loggedIn == m_lastLoggedIn) {
+    const bool loading = app.isLoadingLikedSongs();
+    const QString error = app.likedSongsLoadError();
+    if (key == m_lastDataContextKey && version == m_lastLikesVersion && loggedIn == m_lastLoggedIn
+        && loading == m_lastLoading && error == m_lastError) {
         return;
     }
     const bool contextChanged = key != m_lastDataContextKey;
     m_lastDataContextKey = key;
     m_lastLikesVersion = version;
     m_lastLoggedIn = loggedIn;
+    m_lastLoading = loading;
+    m_lastError = error;
     if (contextChanged) {
+        render();
         detach(loadAsync());
     } else {
         render();
     }
 }
 
-Task<void> LikedView::loadAsync()
+Task<void> LikedView::loadAsync(bool force)
 {
     auto alive = m_alive;
-    co_await AppState::shared().loadLikedSongs();
+    co_await AppState::shared().loadLikedSongs(force);
     if (!*alive) co_return;
     render();
     co_return;
@@ -148,6 +158,12 @@ void LikedView::render()
     const AppState& app = AppState::shared();
     const QList<Song>& songs = app.likedSongs();
 
+    m_feedback->setVisible(!app.likedSongsLoadError().isEmpty() && app.isLoggedIn());
+    if (!app.likedSongsLoadError().isEmpty() && app.isLoggedIn()) {
+        setHost(m_feedbackLayout, ui::errorPanel(app.likedSongsLoadError(), [this] { detach(loadAsync(true)); }));
+    } else {
+        setHost(m_feedbackLayout, nullptr);
+    }
     if (!app.isLoggedIn()) {
         m_subtitle->setText(QStringLiteral("登录后查看喜欢的歌曲"));
         m_playAll->setVisible(false);
@@ -155,12 +171,13 @@ void LikedView::render()
         return;
     }
 
-    m_subtitle->setText(songs.isEmpty() ? QStringLiteral("把心动的旋律，留在身边。")
-                                        : QStringLiteral("%1 首珍藏 · 随时重温").arg(songs.size()));
+    m_subtitle->setText(songs.isEmpty() ? QString() : QStringLiteral("%1 首").arg(songs.size()));
     m_playAll->setVisible(!songs.isEmpty());
 
     if (songs.isEmpty()) {
-        setHost(m_hostLayout, ui::statusPanel(QStringLiteral("还没有喜欢的歌曲"), false), m_list);
+        QWidget* content = app.isLoadingLikedSongs() ? ui::statusPanel(QStringLiteral("正在加载喜欢的音乐…"))
+            : app.likedSongsLoadError().isEmpty() ? ui::statusPanel(QStringLiteral("还没有喜欢的歌曲"), false) : nullptr;
+        setHost(m_hostLayout, content, m_list);
         return;
     }
 

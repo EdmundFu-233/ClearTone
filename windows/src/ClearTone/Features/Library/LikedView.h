@@ -30,12 +30,14 @@ private:
     void render();
     void scheduleAppChange();
     void handleAppChange();
-    Task<void> loadAsync();
+    Task<void> loadAsync(bool force = false);
     QWidget* buildLoginRequired();
 
     QLabel* m_subtitle = nullptr;
     QPushButton* m_playAll = nullptr;
     QWidget* m_host = nullptr;
+    QWidget* m_feedback = nullptr;
+    QVBoxLayout* m_feedbackLayout = nullptr;
     QVBoxLayout* m_hostLayout = nullptr;
     SongListView* m_list = nullptr;
 
@@ -46,6 +48,8 @@ private:
     QString m_lastDataContextKey;
     int m_lastLikesVersion = -1;
     bool m_lastLoggedIn = false;
+    bool m_lastLoading = false;
+    QString m_lastError;
 };
 
 } // namespace ct

@@ -10,6 +10,11 @@ struct LocalMusicView: View {
     @State private var localSongs: [Song] = []
     @State private var isImporting = false
     @State private var importError: String?
+    @State private var retryImport: ImportKind?
+
+    private enum ImportKind {
+        case files, folder
+    }
     /// 本地曲库内的筛选词。导入几千首之后没有搜索基本没法用。
     @State private var searchText = ""
 
@@ -36,8 +41,10 @@ struct LocalMusicView: View {
                 Spacer()
                 Button("导入文件") { importFiles() }
                     .buttonStyle(.bordered)
+                    .disabled(isImporting)
                 Button("导入文件夹") { importFolder() }
                     .buttonStyle(.bordered)
+                    .disabled(isImporting)
             }
             .padding(CTSpacing.lg)
 
@@ -66,12 +73,19 @@ struct LocalMusicView: View {
                 .padding(.bottom, CTSpacing.sm)
             }
 
-            if isImporting {
-                ProgressView("导入中...")
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if let error = importError {
-                ErrorView(message: error, retryAction: { importError = nil })
-            } else if localSongs.isEmpty {
+            if isImporting { ProgressView("导入中…").padding(CTSpacing.md) }
+            if let error = importError {
+                HStack {
+                    Text(error).foregroundStyle(.secondary)
+                    Spacer()
+                    if let retryImport {
+                        Button("重试导入") { chooseImport(retryImport) }
+                    }
+                    Button("关闭") { importError = nil }
+                }
+                .padding(CTSpacing.lg)
+            }
+            if localSongs.isEmpty {
                 EmptyStateView(icon: "folder", title: "本地音乐", message: "导入音频文件或文件夹开始播放")
             } else if filteredSongs.isEmpty {
                 // 有曲库但搜索无结果：与「没有曲库」要区分开
@@ -98,26 +112,28 @@ struct LocalMusicView: View {
     }
 
     private func handleDrop(_ urls: [URL]) -> Bool {
+        guard !isImporting else { return false }
         let audioFiles = Self.audioFilesIn(urls)
         guard !audioFiles.isEmpty else {
+            retryImport = nil
             importError = "拖入的内容里没有可识别的音频文件"
             return false
         }
+
+        let folders = audioFiles.filter(\.hasDirectoryPath)
+        let files = audioFiles.filter { !$0.hasDirectoryPath }
+        isImporting = true
+        importError = nil
+        retryImport = nil
         Task {
-            isImporting = true
             defer { isImporting = false }
             do {
-                if audioFiles.contains(where: { $0.hasDirectoryPath }) {
-                    for url in audioFiles where url.hasDirectoryPath {
-                        _ = try await localProvider.scanDirectory(url)
-                    }
-                } else {
-                    _ = try await localProvider.importFiles(audioFiles)
-                }
-                localSongs = await localProvider.allSongs()
+                for folder in folders { _ = try await localProvider.scanDirectory(folder) }
+                if !files.isEmpty { _ = try await localProvider.importFiles(files) }
             } catch {
                 importError = error.ctUserMessage
             }
+            localSongs = await localProvider.allSongs()
         }
         return true
     }
@@ -133,41 +149,33 @@ struct LocalMusicView: View {
         }
     }
 
-    private func importFiles() {
-        let panel = NSOpenPanel()
-        panel.allowsMultipleSelection = true
-        panel.canChooseDirectories = false
-        panel.allowedContentTypes = [.audio]
-        panel.begin { response in
-            guard response == .OK else { return }
-            Task {
-                isImporting = true
-                do {
-                    _ = try await localProvider.importFiles(panel.urls)
-                    localSongs = await localProvider.allSongs()
-                } catch {
-                    importError = error.ctUserMessage
-                }
-                isImporting = false
-            }
-        }
-    }
+    private func importFiles() { chooseImport(.files) }
+    private func importFolder() { chooseImport(.folder) }
 
-    private func importFolder() {
+    private func chooseImport(_ kind: ImportKind) {
+        guard !isImporting else { return }
         let panel = NSOpenPanel()
-        panel.canChooseDirectories = true
-        panel.canChooseFiles = false
+        panel.allowsMultipleSelection = kind == .files
+        panel.canChooseDirectories = kind == .folder
+        panel.canChooseFiles = kind == .files
+        if kind == .files { panel.allowedContentTypes = [.audio] }
         panel.begin { response in
-            guard response == .OK, let url = panel.url else { return }
+            guard response == .OK, !panel.urls.isEmpty else { return }
+            isImporting = true
+            importError = nil
+            retryImport = kind
             Task {
-                isImporting = true
+                defer { isImporting = false }
                 do {
-                    _ = try await localProvider.scanDirectory(url)
-                    localSongs = await localProvider.allSongs()
+                    switch kind {
+                    case .files: _ = try await localProvider.importFiles(panel.urls)
+                    case .folder:
+                        if let url = panel.url { _ = try await localProvider.scanDirectory(url) }
+                    }
                 } catch {
                     importError = error.ctUserMessage
                 }
-                isImporting = false
+                localSongs = await localProvider.allSongs()
             }
         }
     }

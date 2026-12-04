@@ -117,8 +117,10 @@ struct CTPageHeader: View {
                 Text(title).font(CTTypography.pageTitle)
                     .foregroundStyle(CTColors.textPrimary(for: colorScheme))
                     .accessibilityAddTraits(.isHeader)
-                Text(subtitle).font(CTTypography.body)
-                    .foregroundStyle(CTColors.textSecondary(for: colorScheme))
+                if !subtitle.isEmpty {
+                    Text(subtitle).font(CTTypography.body)
+                        .foregroundStyle(CTColors.textSecondary(for: colorScheme))
+                }
             }
             Spacer(minLength: 0)
         }

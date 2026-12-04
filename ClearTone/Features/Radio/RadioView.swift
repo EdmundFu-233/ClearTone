@@ -48,8 +48,7 @@ struct RadioView: View {
                     LazyVGrid(columns: columns, spacing: CTSpacing.lg) {
                         ForEach(radios) { radio in
                             RadioCardView(radio: radio) {
-                                appState.selectedRadioID = radio.id
-                                appState.currentPage = .radioDetail
+                                appState.openRadio(radio.id)
                             }
                         }
                     }
@@ -64,14 +63,15 @@ struct RadioView: View {
 
     private func categoryChip(title: String, id: String?) -> some View {
         let isSelected = selectedCategoryID == id
-        return Text(title)
-            .font(CTTypography.caption)
-            .foregroundStyle(isSelected ? Color.white : CTColors.textSecondary(for: colorScheme))
-            .padding(.horizontal, CTSpacing.md)
-            .padding(.vertical, 6)
-            .background(isSelected ? CTColors.accent(for: colorScheme) : CTColors.overlay(for: colorScheme))
-            .cornerRadius(CTRadius.small)
-            .onTapGesture { selectedCategoryID = id }
+        return Button {
+            selectedCategoryID = id
+        } label: {
+            Label(title, systemImage: isSelected ? "checkmark" : "circle")
+                .labelStyle(.titleAndIcon)
+        }
+        .buttonStyle(.bordered)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+
     }
 
     private func loadCategoriesIfNeeded() async {
@@ -362,7 +362,7 @@ struct RadioProgramRow: View {
     var onPlay: () -> Void
     @EnvironmentObject var player: PlayerController
     @Environment(\.colorScheme) var colorScheme
-    @State private var isHovering = false
+    private var canPlay: Bool { program.song?.isPlayable == true }
 
     private var isCurrent: Bool {
         guard let id = program.song?.id else { return false }
@@ -385,6 +385,7 @@ struct RadioProgramRow: View {
                                               : CTColors.textPrimary(for: colorScheme))
                     .lineLimit(2)
                 HStack(spacing: CTSpacing.xs) {
+                    if !canPlay { Text("不可播放") }
                     if program.duration > 0 {
                         Text(Self.format(program.duration))
                     }
@@ -406,14 +407,14 @@ struct RadioProgramRow: View {
                     .font(.title2)
                     .foregroundStyle(CTColors.accent(for: colorScheme))
             }
-            .buttonStyle(.plain)
-            .help("播放这一期")
+            .buttonStyle(.borderless)
+            .disabled(!canPlay)
+            .accessibilityLabel("播放节目：\(program.title)")
+            .accessibilityValue(isCurrent ? "当前节目" : (canPlay ? "" : "不可播放"))
         }
         .contentShape(Rectangle())
         // 双击播放，与其它歌曲列表一致
-        .onTapGesture(count: 2) { onPlay() }
-        .opacity(isHovering ? 0.85 : 1)
-        .onHover { isHovering = $0 }
+        .onTapGesture(count: 2) { if canPlay { onPlay() } }
     }
 
     /// 长音频常超过 1 小时，用「时:分:秒」而不是「分:秒」

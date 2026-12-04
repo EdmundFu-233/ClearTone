@@ -6,6 +6,7 @@ struct IOSSettingsView: View {
     @EnvironmentObject private var store: SettingsStore
     @ObservedObject private var cache = AudioCacheManager.shared
     @AppStorage("mobileAudioCacheEnabled") private var cacheEnabled = true
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var confirmLogout = false
     @State private var confirmClear = false
     @State private var isCheckingUpdates = false
@@ -20,7 +21,7 @@ struct IOSSettingsView: View {
         Form {
             Section("账号") {
                 if let account = appState.account, appState.isLoggedIn {
-                    LabeledContent("网易云音乐", value: account.nickname)
+                    settingValue("网易云音乐", account.nickname)
                     Button("退出登录", role: .destructive) { confirmLogout = true }
                 } else { Button("登录网易云音乐") { appState.isLoginPresented = true } }
             }
@@ -33,11 +34,11 @@ struct IOSSettingsView: View {
             } header: { Text("播放") } footer: { Text("不会自动播放。点击播放后从上次的位置继续；关闭时从头播放。") }
             Section {
                 Toggle("自动缓存完整歌曲", isOn: $cacheEnabled)
-                LabeledContent("音频缓存", value: cache.formattedTotalSize)
+                settingValue("音频缓存", cache.formattedTotalSize)
                 Button("清除音频缓存", role: .destructive) { confirmClear = true }
             } header: { Text("缓存") } footer: { Text("自动缓存后可离线播放；最多保留 7 天，上限约 1.5 GB。试听歌曲不会缓存。") }
             Section("关于澄音") {
-                LabeledContent("版本", value: appVersion)
+                settingValue("版本", appVersion)
                 Button(isCheckingUpdates ? "检查中…" : "检查更新") { checkForUpdates() }
                     .disabled(isCheckingUpdates)
                 if let message = updateMessage {
@@ -57,6 +58,20 @@ struct IOSSettingsView: View {
         }
         .confirmationDialog("清除已缓存的音频？", isPresented: $confirmClear, titleVisibility: .visible) {
             Button("清除", role: .destructive) { cache.clearAll() }
+        } message: {
+            Text("已缓存的歌曲将需要联网重新获取。本地导入的文件会保留。")
+        }
+    }
+
+    @ViewBuilder
+    private func settingValue(_ title: String, _ value: String) -> some View {
+        if typeSize.isAccessibilitySize {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(title)
+                Text(value).foregroundStyle(.secondary)
+            }.accessibilityElement(children: .ignore).accessibilityLabel(title).accessibilityValue(value)
+        } else {
+            LabeledContent(title, value: value)
         }
     }
 

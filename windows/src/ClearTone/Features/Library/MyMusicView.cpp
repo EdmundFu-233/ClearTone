@@ -247,13 +247,14 @@ void MyMusicView::showEvent(QShowEvent* event)
 QString MyMusicView::signature() const
 {
     const AppState& app = AppState::shared();
-    return QStringLiteral("%1|%2|%3|%4|%5|%6")
+    return QStringLiteral("%1|%2|%3|%4|%5|%6|%7")
         .arg(app.dataContextKey())
         .arg(app.likesVersion())
         .arg(app.userPlaylists().size())
         .arg(app.isLoadingUserPlaylists() ? 1 : 0)
         .arg(app.needsReLogin() ? 1 : 0)
-        .arg(app.canPerformWrite() ? 1 : 0);
+        .arg(app.canPerformWrite() ? 1 : 0)
+        .arg(app.userPlaylistsLoadError());
 }
 
 void MyMusicView::scheduleAppChange()
@@ -460,12 +461,8 @@ void MyMusicView::render()
 
     m_createButton->setVisible(app.canPerformWrite());
     m_subtitle->setText(loggedIn
-            ? (playlists.isEmpty()
-                      ? QStringLiteral("收藏的旋律，都在这里。")
-                      : QStringLiteral("%1 个歌单 · %2 首喜欢")
-                            .arg(playlists.size())
-                            .arg(app.likedSongs().size()))
-            : QStringLiteral("收藏的旋律，都在这里。"));
+        ? QStringLiteral("%1 个歌单 · %2 首喜欢").arg(playlists.size()).arg(app.likedSongs().size())
+        : QStringLiteral("登录后同步网易云歌单"));
 
     while (QLayoutItem* item = m_bodyLayout->takeAt(0)) {
         if (QWidget* widget = item->widget()) widget->deleteLater();
@@ -480,21 +477,17 @@ void MyMusicView::render()
         m_bodyLayout->addStretch(1);
         return;
     }
+    if (!app.userPlaylistsLoadError().isEmpty()) {
+        m_bodyLayout->addWidget(ui::errorPanel(app.userPlaylistsLoadError(),
+            [] { detach(AppState::shared().loadUserPlaylists()); }));
+    }
     if (app.isLoadingUserPlaylists() && playlists.isEmpty()) {
         m_bodyLayout->addWidget(ui::statusPanel(QStringLiteral("加载中…"), true));
         m_bodyLayout->addStretch(1);
         return;
     }
-    if (playlists.isEmpty()) {
+    if (playlists.isEmpty() && app.userPlaylistsLoadError().isEmpty())
         m_bodyLayout->addWidget(ui::statusPanel(QStringLiteral("还没有创建歌单"), false));
-        if (app.canPerformWrite()) {
-            auto* create = ui::accentButton(QStringLiteral("新建歌单"));
-            connect(create, &QPushButton::clicked, this, [this] { showCreateDialog(); });
-            m_bodyLayout->addWidget(create, 0, Qt::AlignHCenter);
-        }
-        m_bodyLayout->addStretch(1);
-        return;
-    }
 
     QList<QWidget*> cards;
     cards.append(buildLikedCard());

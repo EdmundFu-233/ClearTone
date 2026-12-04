@@ -8,15 +8,12 @@ struct LikedView: View {
     @EnvironmentObject var player: PlayerController
     @Environment(\.colorScheme) var colorScheme
 
-    /// 直接用 AppState 的缓存列表（收藏后即时同步）。
-    /// 加载态与错误不归本页管：`AppState.loadLikedSongs` 失败只记日志，
-    /// 并用磁盘缓存兜底渲染，所以这里不需要自建一套。
     private var songs: [Song] { appState.likedSongs }
 
     var body: some View {
         VStack(spacing: 0) {
             HStack {
-                CTPageHeader(title: "喜欢的音乐", subtitle: songs.isEmpty ? "把心动的旋律，留在身边。" : "\(songs.count) 首珍藏 · 随时重温", icon: "heart.fill")
+                CTPageHeader(title: "喜欢的音乐", subtitle: songs.isEmpty ? "" : "\(songs.count) 首", icon: "heart.fill")
                 if !songs.isEmpty {
                     Button { player.play(songs: songs, startAt: 0) } label: {
                         Label("播放全部", systemImage: "play.fill")
@@ -27,26 +24,56 @@ struct LikedView: View {
             }
             .padding(CTSpacing.xl)
 
-            if !appState.isLoggedIn {
-                EmptyStateView(icon: "heart", title: "喜欢的音乐", message: "登录后查看喜欢的歌曲")
-            } else if songs.isEmpty {
-                EmptyStateView(icon: "heart", title: "喜欢的音乐", message: "还没有喜欢的歌曲")
+            LikedSongsContent()
+        }
+        .background(CTColors.background(for: colorScheme))
+        .task(id: appState.dataContextKey) { await appState.loadLikedSongs() }
+    }
+
+}
+
+struct LikedSongsContent: View {
+    @EnvironmentObject private var appState: AppState
+    @EnvironmentObject private var player: PlayerController
+
+    var body: some View {
+        let songs = appState.likedSongs
+        if !appState.isLoggedIn {
+            LoginRequiredView(feature: "喜欢的音乐")
+        } else {
+            if let error = appState.likedSongsLoadError {
+                LibraryLoadError(message: error) { await appState.loadLikedSongs(force: true) }
+            }
+            if songs.isEmpty {
+                if appState.isLoadingLikedSongs {
+                    ProgressView("正在加载喜欢的音乐…").frame(maxHeight: .infinity)
+                } else if appState.likedSongsLoadError == nil {
+                    EmptyStateView(icon: "heart", title: "暂无收藏", message: "喜欢的歌曲会出现在这里")
+                } else {
+                    Spacer()
+                }
             } else {
                 List(songs) { song in
-                    SongRowView(song: song, onPlay: {
+                    SongRowView(song: song) {
                         player.play(songs: songs, startAt: songs.firstIndex(of: song) ?? 0)
-                    })
+                    }
                 }
                 .listStyle(.plain)
                 .scrollContentBackground(.hidden)
             }
         }
-        .background(CTColors.background(for: colorScheme))
-        .task(id: appState.dataContextKey) { await load() }
     }
+}
 
-    private func load() async {
-        guard appState.isLoggedIn else { return }
-        await appState.loadLikedSongs()
+struct LibraryLoadError: View {
+    let message: String
+    let retry: () async -> Void
+
+    var body: some View {
+        HStack {
+            Text(message).foregroundStyle(.secondary)
+            Spacer()
+            Button("重试") { Task { await retry() } }
+        }.padding(.horizontal, CTSpacing.lg).padding(.vertical, CTSpacing.sm)
     }
 }

@@ -4,7 +4,15 @@
 #include "Core/Persistence/PersistenceStore.h"
 #include "DesignSystem/CTTheme.h"
 
+#include <QGuiApplication>
 #include <QJsonValue>
+#include <QStyleHints>
+#if QT_VERSION >= QT_VERSION_CHECK(6, 12, 0)
+#include <QAccessibilityHints>
+#endif
+#ifdef Q_OS_WIN
+#include <windows.h>
+#endif
 #include <QPainter>
 #include <QRadialGradient>
 #include <QTimer>
@@ -14,6 +22,20 @@
 namespace ct {
 
 namespace {
+
+bool prefersReducedMotion()
+{
+#if QT_VERSION >= QT_VERSION_CHECK(6, 12, 0)
+    if (QGuiApplication::styleHints()->accessibility()->motionPreference() == Qt::MotionPreference::ReducedMotion)
+        return true;
+#endif
+#ifdef Q_OS_WIN
+    BOOL animationsEnabled = TRUE;
+    if (SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &animationsEnabled, 0))
+        return !animationsEnabled;
+#endif
+    return false;
+}
 
 QColor ambientAccent() { return QColor(0xEF, 0x6A, 0x67); }
 QColor ambientViolet() { return QColor(0x7A, 0x6A, 0xF0); }
@@ -33,6 +55,10 @@ AmbientBackground::AmbientBackground(QWidget* parent)
         m_t += 0.02;
         update();
     });
+#if QT_VERSION >= QT_VERSION_CHECK(6, 12, 0)
+    connect(QGuiApplication::styleHints()->accessibility(), &QAccessibilityHints::motionPreferenceChanged,
+        this, &AmbientBackground::reloadAnimationPolicy);
+#endif
     reloadAnimationPolicy();
 }
 
@@ -41,7 +67,8 @@ void AmbientBackground::reloadAnimationPolicy()
     const QJsonValue stored = PersistenceStore::shared().loadSetting(QStringLiteral("appSettings"));
     const AppSettings settings =
         stored.isObject() ? AppSettings::fromJson(stored.toObject()) : AppSettings();
-    m_animated = settings.spectrumMode != SpectrumMode::Off
+    m_animated = !prefersReducedMotion() && !CTColors::highContrast()
+        && settings.spectrumMode != SpectrumMode::Off
         && settings.performanceMode != PerformanceMode::Static;
     if (m_animated && isVisible()) m_timer->start();
     else m_timer->stop();
@@ -59,20 +86,21 @@ void AmbientBackground::hideEvent(QHideEvent* event)
     QWidget::hideEvent(event);
 }
 
+void AmbientBackground::changeEvent(QEvent* event)
+{
+    QWidget::changeEvent(event);
+    if (event->type() == QEvent::PaletteChange) reloadAnimationPolicy();
+}
+
 void AmbientBackground::paintEvent(QPaintEvent* event)
 {
     Q_UNUSED(event);
     const double w = width();
     const double h = height();
-    if (w <= 1 || h <= 1) {
-        QPainter painter(this);
-        painter.fillRect(rect(), CTColors::ImmersiveBase);
-        return;
-    }
-
     QPainter painter(this);
+    painter.fillRect(rect(), CTColors::highContrast() ? CTColors::background() : CTColors::ImmersiveBase);
+    if (CTColors::highContrast() || w <= 1 || h <= 1) return;
     painter.setRenderHint(QPainter::Antialiasing, true);
-    painter.fillRect(rect(), CTColors::ImmersiveBase);
 
     drawBlob(painter, ambientAccent(),
         w * (0.30 + 0.08 * std::sin(m_t * 0.53)),
