@@ -2,43 +2,29 @@ import AppKit
 import SwiftUI
 import Combine
 
-/// 从**没有 SwiftUI 场景上下文**的地方打开窗口：菜单栏的 `NSMenu`、`AppDelegate`。
-///
-/// `openWindow(id:)` 是 SwiftUI 的 environment action，只能在场景里用。
-/// 而菜单栏项装的是 `NSHostingView`（见 `MenuBarController`），
-/// 那个 environment 是空的 —— 在里面调 `openWindow` 点了没反应。
-/// 所以这两处直接操作 `NSWindow`。
+/// Dock 和菜单栏共用主场景的窗口入口。
 @MainActor
 enum AppWindowController {
+    static let mainWindowID = "main"
+    static var openWindow: OpenWindowAction?
+    // NSWindow.delegate 是弱引用。主窗口隐藏期间也要保留拦截器。
+    private static var closeInterceptor: WindowCloseInterceptor?
 
-    /// 主窗口。
-    ///
-    /// 排除迷你播放器：它也能 become main，混进来会让「打开主窗口」
-    /// 把迷你播放器拉到前面。
-    ///
-    /// 找不到「可见的」窗口时要继续往后找 —— 「继续后台播放」和「缩到菜单栏」
-    /// 两档下主窗口是被 `orderOut` 藏起来的（见 `WindowCloseInterceptor`），
-    /// 仍然在 `NSApp.windows` 里，直接 `makeKeyAndOrderFront` 就能拉回来。
     static var mainWindow: NSWindow? {
-        let candidates = NSApp.windows.filter {
-            $0.canBecomeMain && $0 !== MiniPlayerWindowController.shared.window
-        }
-        return candidates.first { $0.identifier?.rawValue == "main" }
-            ?? candidates.first(where: \.isVisible)
-            ?? candidates.first
+        NSApp.windows.first { $0.identifier?.rawValue == mainWindowID }
     }
 
-    static func openMainWindow() {
+    @discardableResult
+    static func openMainWindow() -> Bool {
         NSApp.activate(ignoringOtherApps: true)
         if let window = mainWindow {
+            if window.isMiniaturized { window.deminiaturize(nil) }
             window.makeKeyAndOrderFront(nil)
-            return
+            return true
         }
-        // 一个应用窗口都不存在（例如窗口在启动前就被销毁过）时的兜底。
-        // `文件 ▸ 新建窗口` 的 action 虽然被 AppCommands 换掉了，但仍在响应链上。
-        if !NSApp.sendAction(Selector(("newDocument:")), to: nil, from: nil) {
-            CTLog.general.error("无法重新创建主窗口")
-        }
+        guard let openWindow else { return false }
+        openWindow(id: mainWindowID)
+        return true
     }
 
     static func openMiniPlayer() {
@@ -46,16 +32,12 @@ enum AppWindowController {
         MiniPlayerWindowController.shared.show()
     }
 
-    /// 给窗口装上关闭拦截器。可以重复调用，装过的窗口会跳过。
-    ///
-    /// 迷你播放器**不装**：它的关闭按钮就该真的关掉它。被吞成 `orderOut` 的话，
-    /// `MiniPlayerWindowController.window` 会永久持有这个 `NSWindow`、永远不释放。
     static func installCloseInterceptor(on window: NSWindow) {
-        guard window !== MiniPlayerWindowController.shared.window else { return }
-        // 不能套两层：第二层会把第一层当成 upstream，看起来能工作，
-        // 但 orderOut 的语义会被绕回去
-        guard !(window.delegate is WindowCloseInterceptor) else { return }
-        window.delegate = WindowCloseInterceptor(upstream: window.delegate)
+        guard window.identifier?.rawValue == mainWindowID,
+              !(window.delegate is WindowCloseInterceptor) else { return }
+        let interceptor = WindowCloseInterceptor(upstream: window.delegate)
+        closeInterceptor = interceptor
+        window.delegate = interceptor
     }
 }
 
@@ -67,16 +49,7 @@ extension Notification.Name {
     static let cleartoneWindowVisibilityChanged = Notification.Name("com.cleartone.windowVisibilityChanged")
 }
 
-/// 拦住主窗口的关闭：改成「藏起来」而不是「销毁」。
-///
-/// 为什么不让窗口真的关掉：
-/// 1. 一旦销毁，就再没有 `NSWindow` 可以 `makeKeyAndOrderFront`，拉回来只能靠
-///    `newDocument:` 这类间接手段 —— 它能否重建 SwiftUI 的 `WindowGroup`
-///    没有公开保证，失败时整个应用再也回不去（菜单栏图标此时可能也是隐藏的）。
-/// 2. `.keepPlaying` / `.minimizeToMenuBar` 本来就要求应用继续活着。
-/// 3. macOS 上的音乐应用（网易云、Spotify）都是关窗后隐藏，点 Dock 图标即回。
-///
-/// `.quit` 那一档不拦：那一档就是要销毁窗口并退出。
+/// 后台播放时隐藏主窗口，保留当前页面和窗口位置。
 final class WindowCloseInterceptor: NSObject, NSWindowDelegate {
     /// SwiftUI 自己挂在窗口上的 delegate。其它回调一律转给它 ——
     /// 整个替换掉会让窗口的移动/缩放/工具栏联动失效。

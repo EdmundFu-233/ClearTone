@@ -3,6 +3,7 @@ import SwiftUI
 @main
 struct ClearToneApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
+    @Environment(\.openWindow) private var openWindow
     @StateObject private var player = PlayerController.shared
     @StateObject private var helper = HelperProcessManager.shared
     @StateObject private var appState = AppState()
@@ -11,7 +12,7 @@ struct ClearToneApp: App {
     @StateObject private var settings = SettingsStore.shared
 
     var body: some Scene {
-        WindowGroup {
+        Window("澄音", id: AppWindowController.mainWindowID) {
             MainWindow()
                 .environmentObject(player)
                 .environmentObject(helper)
@@ -19,6 +20,7 @@ struct ClearToneApp: App {
                 .environmentObject(settings)
                 .frame(minWidth: 960, minHeight: 640)
                 .onAppear {
+                    AppWindowController.openWindow = openWindow
                     AppStateLocator.shared.state = appState
                     appDelegate.appState = appState
                     appDelegate.player = player
@@ -90,8 +92,8 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        // 没有可见窗口时从程序坞/启动台点回来：把主窗口拉出来
-        if !flag { AppWindowController.openMainWindow() }
-        return true
+        if flag, AppWindowController.mainWindow?.isVisible == true { return true }
+        // 已处理的 reopen 不能再交给 AppKit，否则可能触发创建空白文档。
+        return !AppWindowController.openMainWindow()
     }
 }
