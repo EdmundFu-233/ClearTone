@@ -34,7 +34,8 @@ ENTITLEMENT_OPTIONS=()
 if [ "$SDK" = iphonesimulator ]; then
   ENTITLEMENT_OPTIONS=(--require-signed)
 fi
-python3 scripts/check_ios_entitlements.py "$APP" "${ENTITLEMENT_OPTIONS[@]}"
+python3 scripts/check_ios_entitlements.py "$APP" \
+  ${ENTITLEMENT_OPTIONS[@]+"${ENTITLEMENT_OPTIONS[@]}"}
 if [ "$MODE" = --ipa ]; then
   STAGING="$(mktemp -d "${TMPDIR:-/tmp}/cleartone-ipa-XXXXXX")"
   trap 'rm -rf "$STAGING"' EXIT
