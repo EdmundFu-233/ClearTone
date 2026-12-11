@@ -10,7 +10,7 @@
 #include "Features/Shared/UIComponents.h"
 #include "Playback/PlayerController.h"
 #include "Providers/Netease/NeteaseProvider.h"
-#include "Providers/Netease/NeteaseSocialProvider.h"
+
 
 #include <QContextMenuEvent>
 #include <QDialog>
@@ -29,13 +29,6 @@
 namespace ct {
 
 namespace {
-
-IMusicSocialProvider& socialProvider()
-{
-    auto* session = AppState::shared().social();
-    if (auto* social = dynamic_cast<IMusicSocialProvider*>(session)) return *social;
-    return NeteaseSocialProvider::shared();
-}
 
 void clearLayout(QLayout* layout)
 {
@@ -202,12 +195,8 @@ void PlaylistDetailView::handleAppChange()
 
 bool PlaylistDetailView::isOwned() const
 {
-    if (!m_playlistID.has_value()) return false;
-    const QList<Playlist>& playlists = AppState::shared().userPlaylists();
-    for (const Playlist& playlist : playlists) {
-        if (playlist.id == *m_playlistID) return true;
-    }
-    return false;
+    if (!m_detail.has_value()) return false;
+    return AppState::shared().canManagePlaylist(m_detail->playlist);
 }
 
 void PlaylistDetailView::load()
@@ -224,10 +213,16 @@ void PlaylistDetailView::load()
         return;
     }
 
+    if (m_pendingPlaylistID != id) {
+        m_playAllPending = false;
+        m_playAllQueueSnapshot.clear();
+        m_pendingPlaylistID.reset();
+    }
     if (m_loadCts) m_loadCts->cancel();
     if (m_streamCts) m_streamCts->cancel();
     m_loadCts = std::make_shared<CancellationTokenSource>();
     m_streamCts = nullptr;
+    m_isStreaming = false;
     const quint64 token = ++m_loadToken;
     m_playlistID = id;
     m_isLoading = true;
@@ -260,6 +255,15 @@ Task<void> PlaylistDetailView::loadAsync(quint64 token)
             m_trackList->setSongs(loaded.tracks);
             m_isLoading = false;
             render();
+            if (m_playAllPending) {
+                if (cached->size() >= loaded.totalTrackCount) {
+                    finishPendingPlayAll();
+                } else {
+                    m_playAllPending = false;
+                    AppState::shared().publishWriteError(MusicException::unknown(
+                        QStringLiteral("当前缓存曲目不完整，请重试播放全部")));
+                }
+            }
             co_return;
         }
 
@@ -268,7 +272,10 @@ Task<void> PlaylistDetailView::loadAsync(quint64 token)
         m_isLoading = false;
         render();
 
-        if (loaded.totalTrackCount <= loaded.tracks.size() || loaded.totalTrackCount <= 0) co_return;
+        if (loaded.totalTrackCount <= loaded.tracks.size() || loaded.totalTrackCount <= 0) {
+            finishPendingPlayAll();
+            co_return;
+        }
         if (netease == nullptr) {
             co_await fetchRemainingAsync(id, loaded.totalTrackCount, token);
             co_return;
@@ -296,6 +303,7 @@ Task<void> PlaylistDetailView::streamAsync(QString playlistID, int totalCount, q
 
     auto streamCts = std::make_shared<CancellationTokenSource>();
     m_streamCts = streamCts;
+    m_isStreaming = true;
     QSet<QString> seen;
     for (const Song& song : m_trackList->songs()) seen.insert(song.id);
 
@@ -329,7 +337,14 @@ Task<void> PlaylistDetailView::streamAsync(QString playlistID, int totalCount, q
         streamFailed = true;
     }
     if (*alive && m_streamCts == streamCts) m_streamCts = nullptr;
-    if (streamFailed) co_await fetchRemainingAsync(playlistID, totalCount, token);
+    if (!*alive || token != m_loadToken) co_return;
+    m_isStreaming = false;
+    if (streamFailed) {
+        co_await fetchRemainingAsync(playlistID, totalCount, token);
+        co_return;
+    }
+    finishPendingPlayAll();
+    renderHeader();
 }
 
 Task<void> PlaylistDetailView::fetchRemainingAsync(QString playlistID, int totalCount, quint64 token)
@@ -339,6 +354,7 @@ Task<void> PlaylistDetailView::fetchRemainingAsync(QString playlistID, int total
     if (provider == nullptr) co_return;
     const int pageSize = 100;
     const int pageCount = qMax(1, (totalCount + pageSize - 1) / pageSize);
+    m_isStreaming = true;
     QSet<QString> seen;
     for (const Song& song : m_trackList->songs()) seen.insert(song.id);
 
@@ -351,11 +367,15 @@ Task<void> PlaylistDetailView::fetchRemainingAsync(QString playlistID, int total
         } catch (const MusicException& error) {
             if (!*alive || token != m_loadToken) co_return;
             if (error.isCancelled()) co_return;
+            m_isStreaming = false;
+            m_playAllPending = false;
             m_errorMessage = error.userFacingMessage();
             render();
             co_return;
         } catch (const std::exception& error) {
             if (!*alive || token != m_loadToken) co_return;
+            m_isStreaming = false;
+            m_playAllPending = false;
             m_errorMessage = MusicException::unknown(QString::fromUtf8(error.what())).userFacingMessage();
             render();
             co_return;
@@ -374,6 +394,32 @@ Task<void> PlaylistDetailView::fetchRemainingAsync(QString playlistID, int total
             renderHeader();
         }
     }
+    m_isStreaming = false;
+    finishPendingPlayAll();
+    renderHeader();
+}
+
+void PlaylistDetailView::finishPendingPlayAll()
+{
+    if (!m_playAllPending) return;
+    m_playAllPending = false;
+    const QList<Song> songs = m_trackList->songs();
+    QList<QUuid> current;
+    for (const QueueItem& item : PlayerController::shared().queue().items) current.append(item.id);
+    if (current != m_playAllQueueSnapshot) {
+        AppState::shared().publishWriteError(
+            MusicException::unknown(QStringLiteral("等待期间播放队列已切换，已取消本次播放全部")));
+        renderHeader();
+        return;
+    }
+    if (songs.isEmpty()) {
+        AppState::shared().publishWriteError(
+            MusicException::unknown(QStringLiteral("没有可播放的曲目")));
+        renderHeader();
+        return;
+    }
+    PlayerController::shared().playSongs(songs, 0);
+    renderHeader();
 }
 
 void PlaylistDetailView::render()
@@ -469,9 +515,21 @@ QWidget* PlaylistDetailView::buildHeader()
     actionsLayout->setContentsMargins(0, 0, 0, 0);
     actionsLayout->setSpacing(CTSpacing::Md);
 
-    auto* playAll = ui::accentButton(QStringLiteral("播放全部"));
-    playAll->setEnabled(!songs.isEmpty());
-    connect(playAll, &QPushButton::clicked, this, [songs] {
+    auto* playAll = ui::accentButton(
+        m_playAllPending ? QStringLiteral("正在准备全部曲目…") : QStringLiteral("播放全部"));
+    playAll->setEnabled(!songs.isEmpty() && !m_playAllPending);
+    connect(playAll, &QPushButton::clicked, this, [this, songs, detail] {
+        if (songs.size() < detail.totalTrackCount || m_isStreaming) {
+            if (m_playAllPending) return;
+            m_playAllPending = true;
+            m_pendingPlaylistID = m_playlistID;
+            m_playAllQueueSnapshot.clear();
+            for (const QueueItem& item : PlayerController::shared().queue().items)
+                m_playAllQueueSnapshot.append(item.id);
+            renderHeader();
+            if (!m_isStreaming) load();
+            return;
+        }
         PlayerController::shared().playSongs(songs, 0);
     });
     actionsLayout->addWidget(playAll);
@@ -483,7 +541,8 @@ QWidget* PlaylistDetailView::buildHeader()
     });
     actionsLayout->addWidget(append);
 
-    if (AppState::shared().canPerformWrite()) {
+    if (AppState::shared().canPerformWrite() && !m_isOwned
+        && !(playlist.specialType && *playlist.specialType == 5)) {
         auto* subscribe = ui::ghostButton(isSubscribed ? QStringLiteral("取消收藏")
                                                        : QStringLiteral("收藏歌单"));
         subscribe->setEnabled(!m_isSubscribing);
@@ -514,21 +573,11 @@ Task<void> PlaylistDetailView::subscribeAsync(bool subscribe, quint64 token)
     if (!id.has_value()) co_return;
     m_isSubscribing = true;
     renderHeader();
-    bool ok = true;
-    try {
-        co_await socialProvider().subscribePlaylist(*id, subscribe, CancellationToken::none());
-    } catch (const MusicException& error) {
-        ok = false;
-        if (*alive && token == m_loadToken) {
-            AppState::shared().publishWriteError(error);
-            m_errorMessage = error.userFacingMessage();
-        }
-    } catch (const std::exception& error) {
-        ok = false;
-        if (*alive && token == m_loadToken) {
-            m_errorMessage = MusicException::unknown(QString::fromUtf8(error.what())).userFacingMessage();
-        }
-    }
+    Playlist target = m_detail.has_value()
+        ? m_detail->playlist
+        : Playlist{*id, QString(), std::nullopt, 0, std::nullopt, std::nullopt,
+              std::nullopt, false, std::nullopt, SongSource::Netease};
+    const bool ok = co_await AppState::shared().setPlaylistSubscription(target, subscribe);
     if (!*alive) co_return;
     m_isSubscribing = false;
     if (ok && token == m_loadToken) {

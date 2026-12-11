@@ -114,7 +114,7 @@ void ShortcutsCloseTests::closingMainWindowSuspendsUiAndTrayReopensIt()
     QVERIFY(!window.isUiSuspended());
     QVERIFY(window.centralWidget() != nullptr);
 
-    HelperProcessManager::shared().stop();
+    ct::detach(HelperProcessManager::shared().stop());
 }
 
 void ShortcutsCloseTests::firstNinePagesUseOneThroughNine()

@@ -198,13 +198,9 @@ extension NeteaseProvider: MusicSocialProvider {
         ], cookie: cookie, cacheTTL: 120)
         let json = try parseJSON(data)
         guard let list = json["playlist"] as? [[String: Any]] else { throw MusicError.invalidResponse }
-        // `subCount > 0` 且不是自己创建的第一个（网易云把「我喜欢的音乐」
-        // 塞在第 0 位），这里用 subscribed 标记过滤已收藏的
-        return list.compactMap { dict -> Playlist? in
-            var p = Self.mapPlaylist(dict)
-            p.isSubscribed = (dict["subCount"] as? Int ?? 0) > 0
-            return p
-        }
+        // `subCount` 是订阅人数（别人有多少人收藏），不是「我是否收藏」。
+        // 订阅状态只认上游 `subscribed`，否则任何热门歌单都会被当成已收藏。
+        return list.map { Self.mapPlaylist($0) }
     }
 
     public func fetchSubscribedAlbums(limit: Int = 50) async throws -> [Album] {
@@ -378,7 +374,7 @@ extension NeteaseProvider: MusicSocialProvider {
     public func fetchPersonalFM() async throws -> [Song] {
         let cookie = try await requireLoginCookie()
         // 返回固定 3 首，不吃缓存 —— FM 的语义就是每次都要新的
-        let data = try await request("/personal_fm", cookie: cookie)
+        let data = try await request("/personal_fm", cookie: cookie, cacheIntent: .realtime)
         let json = try parseJSON(data)
         guard let songs = json["data"] as? [[String: Any]] else { throw MusicError.invalidResponse }
         return songs.compactMap { Self.mapSong($0) }
@@ -616,11 +612,16 @@ extension NeteaseProvider: MusicSocialProvider {
     // MARK: - 消息
 
     public func fetchNotices(limit: Int = 30) async throws -> [UserNotice] {
+        try await fetchNotices(limit: limit, forceRefresh: false)
+    }
+
+    public func fetchNotices(limit: Int = 30, forceRefresh: Bool) async throws -> [UserNotice] {
         let cookie = try await requireLoginCookie()
         // 参数名是 `lasttime`（映射上游的 `time`），不是 `before`/`time`
         let data = try await request("/msg/notices", query: [
             "limit": String(limit), "lasttime": "-1",
-        ], cookie: cookie, cacheTTL: 60)
+        ], cookie: cookie, cacheTTL: forceRefresh ? nil : 60,
+           cacheIntent: forceRefresh ? .userRefresh : .normal)
         let json = try parseJSON(data)
         guard let list = json["notices"] as? [[String: Any]] else { throw MusicError.invalidResponse }
         return list.compactMap { item in
@@ -640,10 +641,17 @@ extension NeteaseProvider: MusicSocialProvider {
     }
 
     public func fetchPrivateConversations(limit: Int = 30, offset: Int = 0) async throws -> [PrivateConversation] {
+        try await fetchPrivateConversations(limit: limit, offset: offset, forceRefresh: false)
+    }
+
+    public func fetchPrivateConversations(
+        limit: Int = 30, offset: Int = 0, forceRefresh: Bool
+    ) async throws -> [PrivateConversation] {
         let cookie = try await requireLoginCookie()
         let data = try await request("/msg/private", query: [
             "limit": String(limit), "offset": String(offset), "total": "true",
-        ], cookie: cookie, cacheTTL: 60)
+        ], cookie: cookie, cacheTTL: forceRefresh ? nil : 60,
+           cacheIntent: forceRefresh ? .userRefresh : .normal)
         let json = try parseJSON(data)
         // 实测：数组键是 `msgs`（不是 data/users），每个会话把对端用户裹在
         // `user` 子对象里；`lastMsg` 是**被 JSON 字符串化过的**内容
@@ -717,11 +725,18 @@ extension NeteaseProvider: MusicSocialProvider {
     }
 
     public func fetchPrivateMessages(userID: String, limit: Int = 30) async throws -> [PrivateMessage] {
+        try await fetchPrivateMessages(userID: userID, limit: limit, forceRefresh: true)
+    }
+
+    public func fetchPrivateMessages(
+        userID: String, limit: Int = 30, forceRefresh: Bool
+    ) async throws -> [PrivateMessage] {
         let cookie = try await requireLoginCookie()
         // 参数名是 `uid`（映射上游的 `userId`）
         let data = try await request("/msg/private/history", query: [
             "uid": userID, "limit": String(limit), "before": "0", "total": "true",
-        ], cookie: cookie, cacheTTL: 0)
+        ], cookie: cookie, cacheTTL: forceRefresh ? nil : 0,
+           cacheIntent: forceRefresh ? .userRefresh : .normal)
         let json = try parseJSON(data)
         guard let list = json["msgs"] as? [[String: Any]] else { throw MusicError.invalidResponse }
         let myID = (try? KeychainStore.shared.load(for: .neteaseUserID)) ?? nil
@@ -744,6 +759,10 @@ extension NeteaseProvider: MusicSocialProvider {
     }
 
     public func fetchMyComments(limit: Int = 30) async throws -> [MyComment] {
+        try await fetchMyComments(limit: limit, forceRefresh: false)
+    }
+
+    public func fetchMyComments(limit: Int = 30, forceRefresh: Bool) async throws -> [MyComment] {
         guard let userID = try KeychainStore.shared.load(for: .neteaseUserID) else {
             throw MusicError.notLoggedIn
         }
@@ -751,7 +770,8 @@ extension NeteaseProvider: MusicSocialProvider {
         // uid 在 uri 里；`before` 默认 '-1' 表示从最新开始
         let data = try await request("/msg/comments", query: [
             "uid": userID, "limit": String(limit), "before": "-1",
-        ], cookie: cookie, cacheTTL: 60)
+        ], cookie: cookie, cacheTTL: forceRefresh ? nil : 60,
+           cacheIntent: forceRefresh ? .userRefresh : .normal)
         let json = try parseJSON(data)
         // 实测：数组键是 `comments`（不是 data），旁边有 total/more
         guard let list = json["comments"] as? [[String: Any]] else { throw MusicError.invalidResponse }

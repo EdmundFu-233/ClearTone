@@ -86,8 +86,8 @@ Task<void> AddToPlaylistDialog::loadAsync(QPointer<AddToPlaylistDialog> self)
         co_return;
     }
     if (!self || !self->checkSession()) co_return;
-    for (const Playlist& playlist : self->m_app.userPlaylists()) {
-        if (playlist.source != SongSource::Netease || playlist.isSubscribed) continue;
+    for (const Playlist& playlist : self->m_app.writableUserPlaylists()) {
+        if (playlist.source != SongSource::Netease) continue;
         self->m_playlists.append(playlist);
         self->m_picker->addItem(playlist.name);
     }

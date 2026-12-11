@@ -418,6 +418,27 @@ fn authorized(app: &App, headers: &HeaderMap) -> bool {
     headers.get("x-ct-token").and_then(|v| v.to_str().ok()) == Some(app.token.as_str())
 }
 
+fn upstream_json_reply(route: &str, mut body: Value, cookies: &[String]) -> Reply {
+    // Regular routes return the upstream JSON body directly, including empty collections
+    // and business error codes. QR login is the only local response-shaping exception.
+    if route == "/login/qr/key" {
+        body = json!({"data":body,"code":200});
+    }
+    if route == "/login/qr/check" {
+        if let Some(obj) = body.as_object_mut() {
+            obj.insert(
+                "cookie".into(),
+                json!(cookies
+                    .iter()
+                    .map(|c| c.split(';').next().unwrap_or(""))
+                    .collect::<Vec<_>>()
+                    .join(";")),
+            );
+        }
+    }
+    (StatusCode::OK, Json(body))
+}
+
 async fn api(
     State(app): State<Arc<App>>,
     axum::extract::Path(path): axum::extract::Path<String>,
@@ -507,24 +528,7 @@ async fn api(
         app.upstream(endpoint, cookie).await
     };
     match response {
-        Ok((mut body, cookies)) => {
-            if route == "/login/qr/key" {
-                body = json!({"data":body,"code":200});
-            }
-            if route == "/login/qr/check" {
-                if let Some(obj) = body.as_object_mut() {
-                    obj.insert(
-                        "cookie".into(),
-                        json!(cookies
-                            .iter()
-                            .map(|c| c.split(';').next().unwrap_or(""))
-                            .collect::<Vec<_>>()
-                            .join(";")),
-                    );
-                }
-            }
-            (StatusCode::OK, Json(body))
-        }
+        Ok((body, cookies)) => upstream_json_reply(&route, body, &cookies),
         Err(error) => error.reply(&route),
     }
 }
@@ -647,6 +651,34 @@ mod tests {
         let (_, Json(login)) = UpstreamError::Http(StatusCode::FORBIDDEN).reply("/login/status");
         assert!(login.get("playbackUpstreamStatus").is_none());
     }
+    #[test]
+    fn upstream_empty_collections_stay_unwrapped() {
+        for (route, body) in [
+            ("/personal_fm", json!({"code":200,"data":[]})),
+            ("/personalized/newsong", json!({"code":200,"result":[]})),
+            ("/album/newest", json!({"code":200,"albums":[]})),
+            ("/playlist/hot", json!({"code":200,"tags":[]})),
+            (
+                "/playlist/catlist",
+                json!({"code":200,"categories":{},"sub":[]}),
+            ),
+            ("/msg/private/history", json!({"code":200,"msgs":[]})),
+        ] {
+            let (status, Json(reply)) = upstream_json_reply(route, body.clone(), &[]);
+            assert_eq!(status, StatusCode::OK, "{route} status");
+            assert_eq!(reply, body, "{route} body");
+        }
+    }
+
+    #[test]
+    fn upstream_business_error_stays_unwrapped() {
+        let body = json!({"code":400,"msg":"操作太频繁，请稍后再试"});
+        let (status, Json(reply)) = upstream_json_reply("/playlist/subscribe", body.clone(), &[]);
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(reply, body);
+        assert!(reply.get("data").is_none());
+    }
+
     #[test]
     fn qr_is_a_png_data_url() {
         assert!(qr_data_url("https://music.163.com/login?codekey=test")

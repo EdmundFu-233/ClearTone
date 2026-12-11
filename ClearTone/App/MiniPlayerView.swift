@@ -57,7 +57,7 @@ struct MiniPlayerView: View {
                     Button(action: { player.previous() }) {
                         Image(systemName: "backward.fill")
                     }
-                    .disabled(!player.queue.hasPrevious && !player.canRestartCurrentSong)
+                    .disabled(!player.canGoPrevious)
                     .accessibilityLabel(player.canRestartCurrentSong ? "从头播放" : L10n.Common.previous)
                 }
 

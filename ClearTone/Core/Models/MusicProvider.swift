@@ -20,6 +20,11 @@ public protocol MusicProvider: Sendable {
     func fetchPlaylistDetail(id: String, forceRefresh: Bool) async throws -> PlaylistDetail
     func fetchPlaylistTracks(id: String, page: Int, limit: Int) async throws -> [Song]
     func fetchPlaylistTracks(id: String, page: Int, limit: Int, forceRefresh: Bool) async throws -> [Song]
+    /// 同一加载周期内按有序 id 取一页，避免每页重新读完整详情。
+    func fetchPlaylistTracks(
+        id: String, page: Int, limit: Int, forceRefresh: Bool,
+        orderedTrackIDs: [String]?
+    ) async throws -> [Song]
     func fetchAlbumDetail(id: String) async throws -> PlaylistDetail
     func fetchAlbumDetail(id: String, forceRefresh: Bool) async throws -> PlaylistDetail
     func fetchArtistDetail(id: String) async throws -> ArtistDetail
@@ -48,6 +53,15 @@ public extension MusicProvider {
 
     func fetchLikedSongIDs() async throws -> [String] {
         try await fetchLikedSongs().map(\.id)
+    }
+
+    func fetchPlaylistTracks(
+        id: String, page: Int, limit: Int, forceRefresh: Bool,
+        orderedTrackIDs: [String]?
+    ) async throws -> [Song] {
+        try await fetchPlaylistTracks(
+            id: id, page: page, limit: limit, forceRefresh: forceRefresh
+        )
     }
 
     // `forceRefresh` 变体的默认实现直接忽略该参数：桩 Provider 没有缓存，
@@ -120,14 +134,26 @@ public struct PlaylistDetail: Sendable {
     public var playlist: Playlist
     public var tracks: [Song]
     public var totalTrackCount: Int
+    /// 上游是否明确提供了 `trackCount` 或 `trackIds`。明确空表与缺字段
+    /// 必须在缓存校准时分清：前者应清空旧清单，后者应保留缓存等待重试。
+    public var hasTrackManifest: Bool
+    /// 本次详情响应里的有序 trackIds。仅在字段真实存在时非 nil；
+    /// 同一次加载周期复用它可避免每页都重新请求完整 `/playlist/detail`。
+    public var orderedTrackIDs: [String]?
     /// 专辑的艺人 id。歌单没有这个概念，所以是 optional。
     ///
     /// 之前专辑页那个歌手名是个 `Button(artist) { }` —— 有焦点、能点、什么都不做，
     /// 因为当时只往 `Playlist.creatorName` 里塞了名字，id 根本没地方放。
     public var artistID: String?
-    public init(playlist: Playlist, tracks: [Song], totalTrackCount: Int, artistID: String? = nil) {
+    public init(
+        playlist: Playlist, tracks: [Song], totalTrackCount: Int,
+        artistID: String? = nil, hasTrackManifest: Bool = true,
+        orderedTrackIDs: [String]? = nil
+    ) {
         self.playlist = playlist; self.tracks = tracks; self.totalTrackCount = totalTrackCount
         self.artistID = artistID
+        self.hasTrackManifest = hasTrackManifest
+        self.orderedTrackIDs = orderedTrackIDs
     }
 }
 

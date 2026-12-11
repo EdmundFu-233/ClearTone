@@ -156,8 +156,10 @@ QJsonObject toJson(const Playlist& playlist)
     if (playlist.coverURL) object[QStringLiteral("coverURL")] = *playlist.coverURL;
     object[QStringLiteral("trackCount")] = playlist.trackCount;
     if (playlist.creatorName) object[QStringLiteral("creatorName")] = *playlist.creatorName;
+    if (playlist.creatorID) object[QStringLiteral("creatorID")] = *playlist.creatorID;
     if (playlist.descriptionText) object[QStringLiteral("descriptionText")] = *playlist.descriptionText;
     object[QStringLiteral("isSubscribed")] = playlist.isSubscribed;
+    if (playlist.specialType) object[QStringLiteral("specialType")] = *playlist.specialType;
     object[QStringLiteral("source")] = songSourceToJson(playlist.source);
     return object;
 }
@@ -172,8 +174,10 @@ std::optional<Playlist> playlistFromJson(const QJsonValue& value)
     playlist.coverURL = json::optionalString(object.value(QStringLiteral("coverURL")));
     playlist.trackCount = json::optionalInt(object.value(QStringLiteral("trackCount"))).value_or(0);
     playlist.creatorName = json::optionalString(object.value(QStringLiteral("creatorName")));
+    playlist.creatorID = json::optionalString(object.value(QStringLiteral("creatorID")));
     playlist.descriptionText = json::optionalString(object.value(QStringLiteral("descriptionText")));
     playlist.isSubscribed = json::optionalBool(object.value(QStringLiteral("isSubscribed"))).value_or(false);
+    playlist.specialType = json::optionalInt(object.value(QStringLiteral("specialType")));
     playlist.source = songSourceFromJson(object.value(QStringLiteral("source")));
     return playlist;
 }

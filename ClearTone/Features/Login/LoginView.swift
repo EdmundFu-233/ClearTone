@@ -12,6 +12,8 @@ struct LoginView: View {
     @State private var pollingTask: Task<Void, Never>?
     @State private var autoRefreshTask: Task<Void, Never>?
     @State private var errorMessage: String?
+    @State private var qrGeneration = 0
+    @StateObject private var loginSession = MobileLoginSession()
 
     private let provider = NeteaseProvider.shared
 
@@ -115,48 +117,59 @@ struct LoginView: View {
         autoRefreshTask = nil
         errorMessage = nil
         qrImage = nil
+        qrKey = nil
         status = .waitingScan
+        qrGeneration &+= 1
+        let generation = qrGeneration
 
         pollingTask = Task {
             do {
                 let key = try await provider.fetchQRCodeKey()
+                guard generation == qrGeneration, !Task.isCancelled else { return }
                 qrKey = key
 
                 let imageURL = try await provider.fetchQRCodeImage(key: key)
                 let (data, _) = try await URLSession.shared.data(from: imageURL)
+                guard generation == qrGeneration, !Task.isCancelled else { return }
                 if let image = NSImage(data: data) {
                     qrImage = image
                 }
 
                 // 开始轮询
-                await pollStatus(key: key)
+                await pollStatus(key: key, generation: generation)
             } catch {
-                if !Task.isCancelled {
+                if generation == qrGeneration, !Task.isCancelled {
                     errorMessage = error.ctUserMessage
                 }
             }
         }
     }
 
-    private func pollStatus(key: String) async {
+    private func pollStatus(key: String, generation: Int) async {
         var retryCount = 0
         let maxRetries = 60 // 最多轮询 2 分钟
 
         while !Task.isCancelled && retryCount < maxRetries {
             do {
                 let status = try await provider.checkQRCodeStatus(key: key)
+                guard generation == qrGeneration, key == qrKey, !Task.isCancelled else { return }
                 self.status = status
 
                 switch status {
                 case .success(let cookie):
-                    // 必须归一化再存。`login_qr_check.js` 返回的是
-                    // `result.cookie.join(';')` —— 一整组 Set-Cookie 响应头，
-                    // 每个元素本身就带 `Expires` / `Max-Age` / `Path`，
-                    // 原样存进去会让每个请求的 Cookie 头有 134 段
-                    // （6 个真 cookie + 大量属性 + 空值），见 NeteaseCookieNormalizer。
-                    try? KeychainStore.shared.save(NeteaseCookieNormalizer.normalize(cookie),
-                                                   for: .neteaseCookie)
-                    await loadAccount()
+                    // 扫码响应只提供待验证的临时 Cookie。先在新会话里取匹配账号，
+                    // 凭据成对落盘成功后才发布 account；绝不让旧二维码的迟到响应提交身份。
+                    await loginSession.login(cookie: cookie)
+                    guard generation == qrGeneration, key == qrKey, !Task.isCancelled else { return }
+                    if let account = loginSession.account {
+                        self.status = .success(cookie: cookie)
+                        appState.didLogin(account: account)
+                        dismiss()
+                    } else {
+                        let message = loginSession.errorMessage ?? "账号验证失败，请刷新二维码后重试"
+                        self.status = .failed(message)
+                        errorMessage = message
+                    }
                     return
                 case .expired:
                     // 过期后自动更换新二维码，无需手动点击
@@ -183,20 +196,6 @@ struct LoginView: View {
         }
     }
 
-    private func loadAccount() async {
-        do {
-            if let account = try await provider.fetchAccountInfo() {
-                // 资料库加载已经在 `didLogin` 里串着做了（先清缓存再拉），
-                // 这里再 `await loadLikedSongs` 会变成同一批数据的第二次并发请求。
-                appState.didLogin(account: account)
-                try? KeychainStore.shared.save(account.userID, for: .neteaseUserID)
-                dismiss()
-            }
-        } catch {
-            errorMessage = "获取账户信息失败"
-        }
-    }
-
     /// 过期后延迟自动刷新，避免与原轮询任务竞争
     private func scheduleAutoRefresh() {
         autoRefreshTask?.cancel()
@@ -208,7 +207,9 @@ struct LoginView: View {
     }
 
     private func cancelPolling() {
+        qrGeneration &+= 1
         pollingTask?.cancel()
         pollingTask = nil
+        loginSession.cancel()
     }
 }

@@ -59,6 +59,9 @@ private:
     QNetworkAccessManager* m_manager;
 };
 
+// 凭据请求只允许同源跳转（scheme、host、port 均不变，因此也拒绝 HTTPS 降级）。
+QNetworkRequest::RedirectPolicy redirectPolicyFor(const QHash<QString, QString>& headers);
+
 // 把 QNetworkReply 的错误映射为 MusicException。
 MusicException mapReplyError(QNetworkReply::NetworkError error, int statusCode, bool helperBacked);
 

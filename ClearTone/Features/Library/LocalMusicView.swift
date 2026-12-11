@@ -128,8 +128,10 @@ struct LocalMusicView: View {
         Task {
             defer { isImporting = false }
             do {
-                for folder in folders { _ = try await localProvider.scanDirectory(folder) }
-                if !files.isEmpty { _ = try await localProvider.importFiles(files) }
+                var report = LocalImportReport()
+                for folder in folders { report.append(try await localProvider.scanDirectoryWithReport(folder)) }
+                if !files.isEmpty { report.append(try await localProvider.importFilesWithReport(files)) }
+                importError = Self.summary(for: report)
             } catch {
                 importError = error.ctUserMessage
             }
@@ -143,10 +145,12 @@ struct LocalMusicView: View {
     private static func audioFilesIn(_ urls: [URL]) -> [URL] {
         urls.filter { url in
             if url.hasDirectoryPath { return true }
-            let ext = url.pathExtension.lowercased()
-            return ["mp3", "m4a", "aac", "wav", "flac", "aiff", "alac", "caf", "ogg", "opus", "m4b"]
-                .contains(ext)
+            return LocalAudioFormatPolicy.supports(url)
         }
+    }
+
+    private static func summary(for report: LocalImportReport) -> String {
+        "成功导入 \(report.songs.count) 首，跳过 \(report.skipped) 项，失败 \(report.failed) 项"
     }
 
     private func importFiles() { chooseImport(.files) }
@@ -167,11 +171,17 @@ struct LocalMusicView: View {
             Task {
                 defer { isImporting = false }
                 do {
+                    let report: LocalImportReport
                     switch kind {
-                    case .files: _ = try await localProvider.importFiles(panel.urls)
+                    case .files: report = try await localProvider.importFilesWithReport(panel.urls)
                     case .folder:
-                        if let url = panel.url { _ = try await localProvider.scanDirectory(url) }
+                        if let url = panel.url {
+                            report = try await localProvider.scanDirectoryWithReport(url)
+                        } else {
+                            report = LocalImportReport()
+                        }
                     }
+                    importError = Self.summary(for: report)
                 } catch {
                     importError = error.ctUserMessage
                 }

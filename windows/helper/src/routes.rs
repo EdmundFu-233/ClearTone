@@ -194,6 +194,13 @@ pub fn endpoint(route: &str, q: &Query) -> Result<Endpoint, String> {
             Weapi,
             json!({}),
         ),
+        "/personal_fm" => ("/api/v1/radio/get".into(), Weapi, json!({})),
+        "/personalized/newsong" => (
+            "/api/personalized/newsong".into(),
+            Weapi,
+            json!({"type":"recommend","limit":number(q,"limit",10),"areaId":number(q,"areaId",0)}),
+        ),
+        "/album/newest" => ("/api/discovery/newAlbum".into(), Weapi, json!({})),
         "/dj/catelist" => ("/api/djradio/category/get".into(), Weapi, json!({})),
         "/dj/recommend" => ("/api/djradio/recommend/v1".into(), Weapi, json!({})),
         "/dj/hot" => (
@@ -227,6 +234,8 @@ pub fn endpoint(route: &str, q: &Query) -> Result<Endpoint, String> {
             Weapi,
             json!({"cat":default(q,"cat","全部"),"order":default(q,"order","hot"),"limit":number(q,"limit",50),"offset":number(q,"offset",0),"total":true}),
         ),
+        "/playlist/catlist" => ("/api/playlist/catalogue".into(), Eapi, json!({})),
+        "/playlist/hot" => ("/api/playlist/hottags".into(), Weapi, json!({})),
         "/simi/song" => (
             "/api/v1/discovery/simiSong".into(),
             Weapi,
@@ -247,6 +256,23 @@ pub fn endpoint(route: &str, q: &Query) -> Result<Endpoint, String> {
             Eapi,
             json!({"id":param(q,"id"),"name":param(q,"name")}),
         ),
+        "/playlist/subscribe" => {
+            let id = required_id(q, "id")?;
+            (
+                format!(
+                    "/api/playlist/{}",
+                    if get(q, "t") == "1" {
+                        "subscribe"
+                    } else {
+                        "unsubscribe"
+                    }
+                ),
+                Eapi,
+                // Express query values are strings, so the upstream strict `query.t === 1`
+                // check never adds checkToken to this payload.
+                json!({"id":id}),
+            )
+        }
         "/album/sub" => (
             format!(
                 "/api/album/{}",
@@ -326,6 +352,11 @@ pub fn endpoint(route: &str, q: &Query) -> Result<Endpoint, String> {
             Weapi,
             json!({"offset":number(q,"offset",0),"limit":number(q,"limit",30),"total":"true"}),
         ),
+        "/msg/private/history" => (
+            "/api/msg/private/history".into(),
+            Weapi,
+            json!({"userId":param(q,"uid"),"limit":number(q,"limit",30),"time":number(q,"before",0),"total":"true"}),
+        ),
         "/msg/comments" => (
             format!("/api/v1/user/comments/{}", required_id(q, "uid")?),
             Weapi,
@@ -336,6 +367,8 @@ pub fn endpoint(route: &str, q: &Query) -> Result<Endpoint, String> {
             Weapi,
             json!({"uid":param(q,"uid"),"type":number(q,"type",0)}),
         ),
+        "/user/level" => ("/api/user/level".into(), Weapi, json!({})),
+        "/user/subcount" => ("/api/subcount".into(), Weapi, json!({})),
         "/daily_signin" => (
             "/api/point/dailyTask".into(),
             Eapi,
@@ -354,16 +387,121 @@ pub fn endpoint(route: &str, q: &Query) -> Result<Endpoint, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn query(entries: &[(&str, &str)]) -> Query {
+        entries
+            .iter()
+            .map(|(key, value)| ((*key).into(), (*value).into()))
+            .collect()
+    }
+
+    fn assert_endpoint(route: &str, q: &Query, uri: &str, crypto: Crypto, data: Value) {
+        let endpoint = endpoint(route, q).unwrap();
+        assert_eq!(endpoint.uri, uri, "{route} uri");
+        assert!(endpoint.crypto == crypto, "{route} crypto");
+        assert_eq!(endpoint.data, data, "{route} payload");
+    }
+
     #[test]
-    fn translates_search_and_rejects_unknown_routes() {
-        let q = Query::from([("keywords".into(), "hello".into())]);
+    fn translates_search() {
+        let q = query(&[("keywords", "hello")]);
         let e = endpoint("/cloudsearch", &q).unwrap();
         assert_eq!(e.uri, "/api/cloudsearch/pc");
         assert_eq!(
             e.data.to_string(),
             r#"{"s":"hello","type":1,"limit":30,"offset":0,"total":true}"#
         );
-        assert!(endpoint("/unrecognized", &q).is_err());
-        assert!(endpoint("/album", &Query::from([("id".into(), "../bad".into())])).is_err());
+        assert!(endpoint("/album", &query(&[("id", "../bad")])).is_err());
+    }
+
+    #[test]
+    fn translates_new_parameterless_routes() {
+        for (route, uri) in [
+            ("/personal_fm", "/api/v1/radio/get"),
+            ("/playlist/hot", "/api/playlist/hottags"),
+            ("/album/newest", "/api/discovery/newAlbum"),
+            ("/user/level", "/api/user/level"),
+            ("/user/subcount", "/api/subcount"),
+        ] {
+            assert_endpoint(route, &Query::new(), uri, Crypto::Weapi, json!({}));
+        }
+        assert_endpoint(
+            "/playlist/catlist",
+            &Query::new(),
+            "/api/playlist/catalogue",
+            Crypto::Eapi,
+            json!({}),
+        );
+    }
+
+    #[test]
+    fn translates_new_song_defaults_and_string_query_values() {
+        assert_endpoint(
+            "/personalized/newsong",
+            &Query::new(),
+            "/api/personalized/newsong",
+            Crypto::Weapi,
+            json!({"type":"recommend","limit":10,"areaId":0}),
+        );
+        assert_endpoint(
+            "/personalized/newsong",
+            &query(&[("limit", "25"), ("areaId", "1"), ("type", "ignored")]),
+            "/api/personalized/newsong",
+            Crypto::Weapi,
+            json!({"type":"recommend","limit":"25","areaId":"1"}),
+        );
+    }
+
+    #[test]
+    fn translates_private_message_history_defaults_and_pagination() {
+        assert_endpoint(
+            "/msg/private/history",
+            &query(&[("uid", "9003")]),
+            "/api/msg/private/history",
+            Crypto::Weapi,
+            json!({"userId":"9003","limit":30,"time":0,"total":"true"}),
+        );
+        assert_endpoint(
+            "/msg/private/history",
+            &query(&[("uid", "9003"), ("limit", "50"), ("before", "123456")]),
+            "/api/msg/private/history",
+            Crypto::Weapi,
+            json!({"userId":"9003","limit":"50","time":"123456","total":"true"}),
+        );
+    }
+
+    #[test]
+    fn translates_playlist_subscribe_and_unsubscribe() {
+        for (t, action) in [
+            ("1", "subscribe"),
+            ("0", "unsubscribe"),
+            ("2", "unsubscribe"),
+            ("", "unsubscribe"),
+        ] {
+            assert_endpoint(
+                "/playlist/subscribe",
+                &query(&[("id", "106697785"), ("t", t)]),
+                &format!("/api/playlist/{action}"),
+                Crypto::Eapi,
+                json!({"id":"106697785"}),
+            );
+        }
+        assert_eq!(
+            endpoint(
+                "/playlist/subscribe",
+                &query(&[("id", "../bad"), ("t", "1")])
+            )
+            .err()
+            .unwrap(),
+            "invalid id"
+        );
+    }
+
+    #[test]
+    fn unknown_route_has_an_explicit_error() {
+        assert_eq!(
+            endpoint("/unrecognized", &Query::new()).err().unwrap(),
+            "unsupported route: /unrecognized"
+        );
     }
 }

@@ -37,10 +37,16 @@ Playlist makePlaylist(const QString& id)
     return playlist;
 }
 
-void raiseSessionExpired()
+void raiseSessionExpired(const SessionIdentity& identity)
 {
     NeteaseProvider& provider = NeteaseProvider::shared();
-    if (provider.sessionExpired) provider.sessionExpired();
+    if (provider.sessionExpired) provider.sessionExpired(identity);
+}
+
+void raiseCurrentSessionExpired()
+{
+    NeteaseProvider& provider = NeteaseProvider::shared();
+    raiseSessionExpired(provider.currentSessionIdentity());
 }
 
 void resetUserState()
@@ -78,6 +84,9 @@ private slots:
     void testApplyAccountResetsNeedsReLogin();
     void testReLoginAfterSessionExpiryClearsNeedsReLogin();
     void testSessionExpiryDropsPreviousAccountPlaylists();
+    void testDelayedExpiryFromPreviousAccountDoesNotLogOutCurrentAccount();
+    void testDelayedExpiryFromPreviousGenerationDoesNotLogOutSameAccount();
+    void testExpiryRechecksCookieFingerprint();
     void testPerformLogoutClearsUserPlaylists();
     void testDataContextKeyChangeIsBroadcastOnLoginAndLogout();
 };
@@ -248,7 +257,7 @@ void AppStateLoginTests::testReLoginAfterSessionExpiryClearsNeedsReLogin()
     syncWait(state.didLogin(makeAccount()));
     QVERIFY(state.canPerformWrite());
 
-    raiseSessionExpired();
+    raiseCurrentSessionExpired();
 
     QVERIFY(state.needsReLogin());
     QVERIFY(!state.isLoggedIn());
@@ -271,10 +280,69 @@ void AppStateLoginTests::testSessionExpiryDropsPreviousAccountPlaylists()
     QCOMPARE(state.userPlaylists().size(), 1);
     QCOMPARE(state.userPlaylists().first().id, QStringLiteral("p1"));
 
-    raiseSessionExpired();
+    raiseCurrentSessionExpired();
 
     QVERIFY(state.needsReLogin());
     QVERIFY(state.userPlaylists().isEmpty());
+}
+
+void AppStateLoginTests::testDelayedExpiryFromPreviousAccountDoesNotLogOutCurrentAccount()
+{
+    StubMusicProvider provider;
+    AppState state(&provider);
+    CredentialStore::shared().save(QStringLiteral("MUSIC_U=account-a"), CredentialKey::NeteaseCookie);
+
+    AccountInfo accountA = makeAccount();
+    accountA.userID = QStringLiteral("account-a");
+    syncWait(state.didLogin(accountA));
+    const SessionIdentity delayedA = state.sessionOwner()->currentSessionIdentity();
+
+    CredentialStore::shared().save(QStringLiteral("MUSIC_U=account-b"), CredentialKey::NeteaseCookie);
+    AccountInfo accountB = makeAccount();
+    accountB.userID = QStringLiteral("account-b");
+    syncWait(state.didLogin(accountB));
+
+    raiseSessionExpired(delayedA);
+
+    QVERIFY(state.isLoggedIn());
+    QVERIFY(!state.needsReLogin());
+    QVERIFY(state.canPerformWrite());
+    QVERIFY(state.account().has_value());
+    QCOMPARE(state.account()->userID, QStringLiteral("account-b"));
+}
+
+void AppStateLoginTests::testDelayedExpiryFromPreviousGenerationDoesNotLogOutSameAccount()
+{
+    StubMusicProvider provider;
+    AppState state(&provider);
+    CredentialStore::shared().save(QStringLiteral("MUSIC_U=old-cookie"), CredentialKey::NeteaseCookie);
+    syncWait(state.didLogin(makeAccount()));
+    const SessionIdentity delayed = state.sessionOwner()->currentSessionIdentity();
+
+    CredentialStore::shared().save(QStringLiteral("MUSIC_U=new-cookie"), CredentialKey::NeteaseCookie);
+    syncWait(state.didLogin(makeAccount()));
+    raiseSessionExpired(delayed);
+
+    QVERIFY(state.isLoggedIn());
+    QVERIFY(!state.needsReLogin());
+    QVERIFY(state.canPerformWrite());
+}
+
+void AppStateLoginTests::testExpiryRechecksCookieFingerprint()
+{
+    StubMusicProvider provider;
+    AppState state(&provider);
+    CredentialStore::shared().save(QStringLiteral("MUSIC_U=cookie-a"), CredentialKey::NeteaseCookie);
+    syncWait(state.didLogin(makeAccount()));
+    const SessionIdentity delayed = state.sessionOwner()->currentSessionIdentity();
+
+    // 即使调用方遗漏了代次复位，投递时也不能凭旧 cookie 退出新会话。
+    CredentialStore::shared().save(QStringLiteral("MUSIC_U=cookie-b"), CredentialKey::NeteaseCookie);
+    raiseSessionExpired(delayed);
+
+    QVERIFY(state.isLoggedIn());
+    QVERIFY(!state.needsReLogin());
+    QVERIFY(state.canPerformWrite());
 }
 
 void AppStateLoginTests::testPerformLogoutClearsUserPlaylists()

@@ -104,7 +104,7 @@ struct PlayerBarView: View {
                         Image(systemName: "backward.fill").font(.title3)
                     }
                     .buttonStyle(.borderless)
-                    .disabled(!player.queue.hasPrevious && !player.canRestartCurrentSong)
+                    .disabled(!player.canGoPrevious)
                     .help(L10n.Common.previous)
                     .accessibilityLabel(player.canRestartCurrentSong ? "从头播放" : L10n.Common.previous)
                 }

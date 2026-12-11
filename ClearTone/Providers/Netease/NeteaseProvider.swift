@@ -1,6 +1,17 @@
 import Foundation
 import CryptoKit
 
+/// 缓存意图必须显式表达，不能把所有 `cacheTTL == nil` 都当成实时读取。
+enum NetworkCacheIntent: Sendable {
+    case normal
+    /// 用户主动下拉/重试：绕过 Swift 与 Node 两层缓存。
+    case userRefresh
+    /// 私人 FM 换批、私信、会话旁证等结果随时间变化且不能复用。
+    case realtime
+
+    var bypassesBackend: Bool { self != .normal }
+}
+
 /// macOS 通过本地辅助进程、iOS 通过原生加密传输访问网易云 API
 public actor NeteaseProvider: MusicProvider {
     public let identifier = "netease"
@@ -39,12 +50,18 @@ public actor NeteaseProvider: MusicProvider {
         let probe: @Sendable (URLRequest) async throws -> Int?
     }
 
+    struct SessionProbeTransport: Sendable {
+        let request: @Sendable (String?) async throws -> Data
+    }
+
     private let playbackTransport: PlaybackTransport?
+    private let sessionProbeTransport: SessionProbeTransport?
 
     public init() { self.init(playbackTransport: nil) }
 
-    init(playbackTransport: PlaybackTransport?) {
+    init(playbackTransport: PlaybackTransport?, sessionProbeTransport: SessionProbeTransport? = nil) {
         self.playbackTransport = playbackTransport
+        self.sessionProbeTransport = sessionProbeTransport
         self.session = URLSession(configuration: Self.makeSessionConfiguration())
         self.helperSession = URLSession(
             configuration: Self.makeSessionConfiguration(),
@@ -179,6 +196,8 @@ public actor NeteaseProvider: MusicProvider {
         sessionGuard.reset()
     }
 
+    var sessionGuardState: SessionExpiryGuard { sessionGuard }
+
     public func fetchAccountInfo() async throws -> AccountInfo? {
         guard let cookie = try Self.loadLoginCookie() else { return nil }
         return try await fetchAccountInfo(cookie: cookie)
@@ -259,19 +278,26 @@ public actor NeteaseProvider: MusicProvider {
         let cookie = try Self.loadLoginCookie() ?? ""
         let data = try await request(
             "/playlist/detail", query: ["id": id], cookie: cookie,
-            cacheTTL: forceRefresh ? nil : 300
+            cacheTTL: forceRefresh ? nil : 300,
+            cacheIntent: forceRefresh ? .userRefresh : .normal
         )
         let json = try parseJSON(data)
         guard let playlistDict = json["playlist"] as? [String: Any] else { throw MusicError.invalidResponse }
 
         let playlist = Self.mapPlaylist(playlistDict)
-        let trackIds = (playlistDict["trackIds"] as? [[String: Any]])?.compactMap { $0["id"] } ?? []
+        let rawTrackIDs = (playlistDict["trackIds"] as? [[String: Any]])?.compactMap { $0["id"] }
+        let orderedTrackIDs = rawTrackIDs?.map { String(describing: $0) }
+        let trackIds = rawTrackIDs ?? []
+        let hasManifest = playlistDict.keys.contains("trackCount") || playlistDict.keys.contains("trackIds")
         let totalCount = playlistDict["trackCount"] as? Int ?? trackIds.count
 
         // 只取前 50 首用于展示，完整分页用 fetchPlaylistTracks
         let tracks = (playlistDict["tracks"] as? [[String: Any]])?.compactMap { Self.mapSong($0) } ?? []
 
-        return PlaylistDetail(playlist: playlist, tracks: tracks, totalTrackCount: totalCount)
+        return PlaylistDetail(
+            playlist: playlist, tracks: tracks, totalTrackCount: totalCount,
+            hasTrackManifest: hasManifest, orderedTrackIDs: orderedTrackIDs
+        )
     }
 
     public func fetchPlaylistTracks(id: String, page: Int, limit: Int) async throws -> [Song] {
@@ -280,12 +306,41 @@ public actor NeteaseProvider: MusicProvider {
 
     /// - Parameter forceRefresh: 绕过响应缓存（缓存校准用）。
     public func fetchPlaylistTracks(id: String, page: Int, limit: Int, forceRefresh: Bool) async throws -> [Song] {
+        try await fetchPlaylistTracks(
+            id: id, page: page, limit: limit, forceRefresh: forceRefresh,
+            orderedTrackIDs: nil
+        )
+    }
+
+    public func fetchPlaylistTracks(
+        id: String, page: Int, limit: Int, forceRefresh: Bool,
+        orderedTrackIDs: [String]?
+    ) async throws -> [Song] {
         let cookie = try Self.loadLoginCookie() ?? ""
+        let offset = max(0, (page - 1) * limit)
+        if let orderedTrackIDs {
+            guard offset < orderedTrackIDs.count else { return [] }
+            let ids = Array(orderedTrackIDs.dropFirst(offset).prefix(limit))
+            guard !ids.isEmpty else { return [] }
+            let data = try await request(
+                "/song/detail", query: ["ids": ids.joined(separator: ",")],
+                cookie: cookie, cacheTTL: forceRefresh ? nil : 300,
+                cacheIntent: forceRefresh ? .userRefresh : .normal
+            )
+            let json = try parseJSON(data)
+            guard let songs = json["songs"] as? [[String: Any]] else { throw MusicError.invalidResponse }
+            let byID = Dictionary(uniqueKeysWithValues: songs.compactMap { song -> (String, Song)? in
+                guard let mapped = Self.mapSong(song) else { return nil }
+                return (mapped.id, mapped)
+            })
+            return ids.compactMap { byID[$0] }
+        }
         let data = try await request("/playlist/track/all", query: [
             "id": id,
             "limit": String(limit),
-            "offset": String((page - 1) * limit),
-        ], cookie: cookie, cacheTTL: forceRefresh ? nil : 300)
+            "offset": String(offset),
+        ], cookie: cookie, cacheTTL: forceRefresh ? nil : 300,
+           cacheIntent: forceRefresh ? .userRefresh : .normal)
         let json = try parseJSON(data)
         guard let songs = json["songs"] as? [[String: Any]] else { throw MusicError.invalidResponse }
         return songs.compactMap { Self.mapSong($0) }
@@ -323,7 +378,8 @@ public actor NeteaseProvider: MusicProvider {
 
     /// 写入歌单曲目缓存。仅供 `streamPlaylistTracks` 与视图侧的缓存校准使用：
     /// 写入即刷新 `cachedAt`，让「刚校准过的清单」重新进入可信窗口。
-    func storePlaylistTracks(_ songs: [Song], for id: String) {
+    func storePlaylistTracks(_ songs: [Song], for id: String, expectedGeneration: Int? = nil) {
+        if let expectedGeneration, expectedGeneration != responseCacheGeneration { return }
         playlistTrackCache[id] = (songs, Date())
         // 硬上限：原实现只在 >16 后按 TTL 过滤，若都未过期则无限增长
         guard playlistTrackCache.count > Self.playlistTrackCacheLimit else { return }
@@ -351,6 +407,8 @@ public actor NeteaseProvider: MusicProvider {
                     continuation.finish()
                     return
                 }
+                // 清缓存/换号后，本次尚未结束的分页不能再把旧整表写回。
+                let cacheGeneration = await self.responseCacheGeneration
                 var assembled: [Song] = []
                 var bufferedPages: [Int: [Song]] = [:]
                 do {
@@ -391,7 +449,9 @@ public actor NeteaseProvider: MusicProvider {
                             }
                         }
                     }
-                    await self.storePlaylistTracks(assembled, for: id)
+                    await self.storePlaylistTracks(
+                        assembled, for: id, expectedGeneration: cacheGeneration
+                    )
                     continuation.finish()
                 } catch {
                     continuation.finish(throwing: error)
@@ -407,7 +467,10 @@ public actor NeteaseProvider: MusicProvider {
 
     /// - Parameter forceRefresh: 绕过响应缓存（下拉刷新用）。
     public func fetchAlbumDetail(id: String, forceRefresh: Bool) async throws -> PlaylistDetail {
-        let data = try await request("/album", query: ["id": id], cacheTTL: forceRefresh ? nil : 600)
+        let data = try await request(
+            "/album", query: ["id": id], cacheTTL: forceRefresh ? nil : 600,
+            cacheIntent: forceRefresh ? .userRefresh : .normal
+        )
         let json = try parseJSON(data)
         guard let albumDict = json["album"] as? [String: Any] else { throw MusicError.invalidResponse }
         let album = Self.mapAlbum(albumDict)
@@ -437,10 +500,11 @@ public actor NeteaseProvider: MusicProvider {
     /// - Parameter forceRefresh: 绕过响应缓存（下拉刷新用）。
     public func fetchArtistDetail(id: String, forceRefresh: Bool) async throws -> ArtistDetail {
         let ttl: TimeInterval? = forceRefresh ? nil : 600
+        let intent: NetworkCacheIntent = forceRefresh ? .userRefresh : .normal
         // 三个接口并发：串行要等 3 个 RTT，而它们互不依赖
-        async let profileData = request("/artist/detail", query: ["id": id], cacheTTL: ttl)
-        async let songsData = request("/artist/top/song", query: ["id": id], cacheTTL: ttl)
-        async let albumsData = request("/artist/album", query: ["id": id, "limit": "20"], cacheTTL: ttl)
+        async let profileData = request("/artist/detail", query: ["id": id], cacheTTL: ttl, cacheIntent: intent)
+        async let songsData = request("/artist/top/song", query: ["id": id], cacheTTL: ttl, cacheIntent: intent)
+        async let albumsData = request("/artist/album", query: ["id": id, "limit": "20"], cacheTTL: ttl, cacheIntent: intent)
 
         let json = try parseJSON(await profileData)
         guard let artistDict = json["data"] as? [String: Any],
@@ -677,6 +741,10 @@ public actor NeteaseProvider: MusicProvider {
     // MARK: - 用户数据
 
     public func fetchUserPlaylists() async throws -> [Playlist] {
+        try await fetchUserPlaylists(forceRefresh: false)
+    }
+
+    public func fetchUserPlaylists(forceRefresh: Bool) async throws -> [Playlist] {
         guard let cookie = try Self.loadLoginCookie() else { throw MusicError.notLoggedIn }
         guard let userID = try KeychainStore.shared.load(for: .neteaseUserID) else { throw MusicError.notLoggedIn }
         // 必须显式给 limit：上游 `user_playlist.js` 默认 `limit || 30`，
@@ -686,7 +754,8 @@ public actor NeteaseProvider: MusicProvider {
             "/user/playlist",
             query: ["uid": userID, "limit": "1000"],
             cookie: cookie,
-            cacheTTL: 120
+            cacheTTL: forceRefresh ? nil : 120,
+            cacheIntent: forceRefresh ? .userRefresh : .normal
         )
         let json = try parseJSON(data)
         guard let playlists = json["playlist"] as? [[String: Any]] else { throw MusicError.invalidResponse }
@@ -700,9 +769,17 @@ public actor NeteaseProvider: MusicProvider {
     /// 表现为「点了收藏没反应 / 加不进去」。
     /// 这里只取 id（2808 个约 60KB），很轻，不需要 song/detail。
     public func fetchLikedSongIDs() async throws -> [String] {
+        try await fetchLikedSongIDs(forceRefresh: false)
+    }
+
+    public func fetchLikedSongIDs(forceRefresh: Bool) async throws -> [String] {
         guard let cookie = try Self.loadLoginCookie() else { throw MusicError.notLoggedIn }
         guard let userID = try KeychainStore.shared.load(for: .neteaseUserID) else { throw MusicError.notLoggedIn }
-        let data = try await request("/likelist", query: ["uid": userID], cookie: cookie, cacheTTL: 60)
+        let data = try await request(
+            "/likelist", query: ["uid": userID], cookie: cookie,
+            cacheTTL: forceRefresh ? nil : 60,
+            cacheIntent: forceRefresh ? .userRefresh : .normal
+        )
         let json = try parseJSON(data)
         guard let ids = json["ids"] as? [Int64] else { throw MusicError.invalidResponse }
         return ids.map(String.init)
@@ -714,19 +791,25 @@ public actor NeteaseProvider: MusicProvider {
     /// 喜欢列表的完整曲目（分批拉取，用于列表展示）。
     /// 2808 首约 6 批；List 是懒加载的，不会一次性构建所有行。
     public func fetchLikedSongs() async throws -> [Song] {
-        let idStrings = try await fetchLikedSongIDs()
-        guard !idStrings.isEmpty else { return [] }
+        let ids = try await fetchLikedSongIDs()
+        return try await fetchLikedSongs(ids: ids, forceRefresh: false)
+    }
+
+    /// 复用已经取得的 id，避免用户下拉刷新一次却重复请求 `/likelist`。
+    public func fetchLikedSongs(ids: [String], forceRefresh: Bool) async throws -> [Song] {
+        guard !ids.isEmpty else { return [] }
         let cookie = try Self.loadLoginCookie()
 
         var result: [Song] = []
-        result.reserveCapacity(idStrings.count)
+        result.reserveCapacity(ids.count)
         // 保持 /likelist 的 id 顺序 —— 那就是用户的收藏时间序
-        for start in stride(from: 0, to: idStrings.count, by: Self.detailBatchSize) {
-            let end = min(start + Self.detailBatchSize, idStrings.count)
-            let batch = Array(idStrings[start..<end])
+        for start in stride(from: 0, to: ids.count, by: Self.detailBatchSize) {
+            let end = min(start + Self.detailBatchSize, ids.count)
+            let batch = Array(ids[start..<end])
             let detailData = try await request(
                 "/song/detail", query: ["ids": batch.joined(separator: ",")],
-                cookie: cookie, cacheTTL: 300
+                cookie: cookie, cacheTTL: forceRefresh ? nil : 300,
+                cacheIntent: forceRefresh ? .userRefresh : .normal
             )
             guard let songs = (try parseJSON(detailData)["songs"] as? [[String: Any]]) else { continue }
             result.append(contentsOf: songs.compactMap { Self.mapSong($0) })
@@ -887,6 +970,8 @@ public actor NeteaseProvider: MusicProvider {
         cookie: String? = nil,
         cacheTTL: TimeInterval? = nil,
         method: String = "GET",
+        /// 普通浏览保留两层缓存；用户刷新与实时读取必须明确越过它们。
+        cacheIntent: NetworkCacheIntent = .normal,
         /// 只有旁证探针自己要传 false：否则探针返回 301 会再次触发探针，递归下去。
         noteAuthRejection: Bool = true
     ) async throws -> Data {
@@ -897,7 +982,7 @@ public actor NeteaseProvider: MusicProvider {
         let cacheKey = Self.cacheKey(path: path, query: query, cookie: cookie)
         let cacheGeneration = responseCacheGeneration
         // 写操作永远不读缓存
-        if method == "GET", let ttl = cacheTTL, ttl > 0,
+        if method == "GET", cacheIntent == .normal, let ttl = cacheTTL, ttl > 0,
            let cached = cachedResponse(forKey: cacheKey) {
             return cached
         }
@@ -917,8 +1002,8 @@ public actor NeteaseProvider: MusicProvider {
             try await helper.startIfNeeded()
             let url = try await helper.makeURL(path: path, query: query)
             var request = URLRequest(url: url)
-            if isPlaybackURL {
-                // 取址缓存和精确失效由 Swift 管理，helper 不重复缓存签名地址。
+            if Self.shouldBypassHelperCache(isPlaybackURL: isPlaybackURL, intent: cacheIntent) {
+                // 播放地址与显式刷新都不能命中 Node 的两分钟 apicache。
                 request.cachePolicy = .reloadIgnoringLocalCacheData
                 request.setValue("true", forHTTPHeaderField: "X-ApiCache-Bypass")
             }
@@ -963,7 +1048,7 @@ public actor NeteaseProvider: MusicProvider {
                 if noteAuthRejection { noteSessionRejection() }
                 throw MusicError.apiError(code: 301, message: "该接口要求重新登录后才能访问")
             }
-            if method == "GET", let ttl = cacheTTL, ttl > 0 {
+            if method == "GET", cacheIntent == .normal, let ttl = cacheTTL, ttl > 0 {
                 cacheResponse(data, forKey: cacheKey, ttl: ttl, generation: cacheGeneration)
             }
             return data
@@ -991,38 +1076,96 @@ public actor NeteaseProvider: MusicProvider {
     /// 疑似计数与定罪闸门。放在 actor 上天然被隔离，不需要额外加锁。
     private var sessionGuard = SessionExpiryGuard()
 
-    /// 记一次「有接口说没登录」，必要时在后台打旁证探针。
-    private func noteSessionRejection() {
-        guard sessionGuard.noteRejection() == .probeSession else { return }
-        Task { [weak self] in await self?.confirmSessionWithProbe() }
+    nonisolated static func shouldBypassHelperCache(
+        isPlaybackURL: Bool, intent: NetworkCacheIntent
+    ) -> Bool {
+        isPlaybackURL || intent.bypassesBackend
     }
 
-    /// 打一次 `/user/account`：只有它也失败才认定会话真的失效。
-    ///
-    /// 这是「点一次红心就丢登录」的修复核心。早期实现对 301/401/403
-    /// 一律直接广播会话失效，于是网易云一次风控拒绝就会清空本地账号数据
-    /// 并弹扫码，而扫码后 `/user/account` 又返回 200 —— 会话一直是好的。
-    private func confirmSessionWithProbe() async {
-        let alive: Bool
+    nonisolated static func sessionFingerprint(cookie: String) -> String {
+        SHA256.hash(data: Data(cookie.utf8)).map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// 记一次「有接口说没登录」，必要时在后台打旁证探针。
+    /// internal 也让离线契约测试能用合成探针驱动真实状态机。
+    func noteSessionRejection() {
+        guard sessionGuard.noteRejection() == .probeSession,
+              let ticket = sessionGuard.activeProbe else { return }
+        guard let cookie = try? Self.loadLoginCookie(),
+              let accountID = try? KeychainStore.shared.load(for: .neteaseUserID),
+              !accountID.isEmpty else {
+            _ = sessionGuard.resolveProbe(ticket: ticket, verdict: .indeterminate)
+            return
+        }
+        let fingerprint = Self.sessionFingerprint(cookie: cookie)
+        Task { [weak self] in
+            await self?.confirmSessionWithProbe(
+                ticket: ticket, cookie: cookie, accountID: accountID, cookieFingerprint: fingerprint
+            )
+        }
+    }
+
+    nonisolated static func classifyProbeResponse(_ data: Data) -> SessionExpiryGuard.ProbeVerdict {
+        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return .indeterminate
+        }
+        if json["code"] as? Int == 301 { return .unauthenticated }
+        if let account = json["account"] as? [String: Any], let rawID = account["id"] {
+            let id = String(describing: rawID)
+            return !id.isEmpty && !(rawID is NSNull) ? .alive : .indeterminate
+        }
+        // 只有响应明确带 account:null 才是未登录证据；缺键或类型损坏都不能定罪。
+        if json.keys.contains("account"), json["account"] is NSNull { return .unauthenticated }
+        return .indeterminate
+    }
+
+    nonisolated static func classifyProbeError(_ error: Error) -> SessionExpiryGuard.ProbeVerdict {
+        guard let error = error as? MusicError else { return .indeterminate }
+        switch error {
+        case .notLoggedIn, .sessionExpired: return .unauthenticated
+        case .apiError(let code, _): return code == 301 ? .unauthenticated : .indeterminate
+        default: return .indeterminate
+        }
+    }
+
+    private func confirmSessionWithProbe(
+        ticket: SessionExpiryGuard.ProbeTicket,
+        cookie: String,
+        accountID: String,
+        cookieFingerprint: String
+    ) async {
+        let verdict: SessionExpiryGuard.ProbeVerdict
         do {
-            let cookie = try Self.loadLoginCookie()
-            // noteAuthRejection: false —— 探针自己返回 301 时不能再触发探针
-            let data = try await request("/user/account", cookie: cookie, noteAuthRejection: false)
-            let json = try parseJSON(data)
-            alive = (json["account"] as? [String: Any])?["id"] != nil
+            // noteAuthRejection: false —— 探针自己返回 301 时不能再触发探针。
+            let data: Data
+            if let sessionProbeTransport {
+                data = try await sessionProbeTransport.request(cookie)
+            } else {
+                data = try await request(
+                    "/user/account", cookie: cookie, cacheIntent: .realtime,
+                    noteAuthRejection: false
+                )
+            }
+            verdict = Self.classifyProbeResponse(data)
         } catch {
-            alive = false
+            verdict = Self.classifyProbeError(error)
         }
 
-        switch sessionGuard.resolveProbe(succeeded: alive) {
+        switch sessionGuard.resolveProbe(ticket: ticket, verdict: verdict) {
         case .sessionAlive:
             CTLog.general.info("单接口返回 301/403，但 /user/account 探针正常 —— 判定为风控拒绝，保留登录态")
+        case .sessionIndeterminate:
+            CTLog.general.info("/user/account 暂时不可判定，保留登录态并允许后续重试")
         case .sessionExpired:
-            CTLog.security.warning("/user/account 探针同样失败，判定会话确实失效")
-            // 会话失效后 cookie 可能被原地刷新（重新扫码换新 MUSIC_U，权限可能变化），
-            // 不清缓存的话旧身份写入的条目会继续命中到 TTL 结束
+            // resolveProbe 已验证探针仍属于当前会话；通知再携带身份供投递边界复核。
+            CTLog.security.warning("/user/account 明确返回未登录，判定当前会话失效")
             clearCache()
-            NotificationCenter.default.post(name: .clearToneSessionExpired, object: nil)
+            let notice = SessionExpiryGuard.ExpiryNotice(
+                accountID: accountID,
+                cookieFingerprint: cookieFingerprint,
+                sessionGeneration: ticket.sessionGeneration
+            )
+            NotificationCenter.default.post(name: .clearToneSessionExpired, object: notice)
         case .ignore, .probeSession:
             break
         }
@@ -1199,10 +1342,31 @@ public actor NeteaseProvider: MusicProvider {
         let name = dict["name"] as? String ?? "未知歌单"
         let coverURL = ((dict["coverImgUrl"] as? String) ?? (dict["picUrl"] as? String)).flatMap(URL.init)
         let trackCount = dict["trackCount"] as? Int ?? 0
-        let creator = (dict["creator"] as? [String: Any])?["nickname"] as? String
+        let creatorDict = dict["creator"] as? [String: Any]
+        let creator = creatorDict?["nickname"] as? String
+        let creatorID: String? = creatorDict.flatMap { creator in
+            guard let raw = creator["userId"] ?? creator["id"] else { return nil }
+            let value = String(describing: raw)
+            return value.isEmpty || value == "0" ? nil : value
+        }
         let description = dict["description"] as? String
-        return Playlist(id: id, name: name, coverURL: coverURL, trackCount: trackCount,
-                        creatorName: creator, descriptionText: description, source: .netease)
+        let subscriptionKnown = dict.keys.contains("subscribed")
+        let subscribed: Bool
+        if let value = dict["subscribed"] as? Bool {
+            subscribed = value
+        } else if let value = dict["subscribed"] as? NSNumber {
+            subscribed = value.boolValue
+        } else {
+            subscribed = false
+        }
+        let specialType = (dict["specialType"] as? Int)
+            ?? (dict["specialType"] as? NSNumber)?.intValue
+        return Playlist(
+            id: id, name: name, coverURL: coverURL, trackCount: trackCount,
+            creatorName: creator, creatorID: creatorID, descriptionText: description,
+            isSubscribed: subscribed, subscriptionStateKnown: subscriptionKnown,
+            specialType: specialType, source: .netease
+        )
     }
 
     /// 从 JSON 值里取数字。

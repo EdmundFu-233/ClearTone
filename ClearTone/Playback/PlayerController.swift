@@ -332,7 +332,7 @@ public final class PlayerController: ObservableObject {
             clearQueue()
             return
         }
-        queue.replace(with: songs, startAt: index)
+        queue.replace(with: ManagedLocalFileResolver.resolve(songs), startAt: index)
         playCurrent()
     }
 
@@ -342,6 +342,7 @@ public final class PlayerController: ObservableObject {
     }
 
     public func play(song: Song) {
+        let song = ManagedLocalFileResolver.resolve(song)
         resetRecovery()
         recordHistory(song)
         beginPlay(song, restoreTime: nil, autoplay: true)
@@ -847,6 +848,9 @@ public final class PlayerController: ObservableObject {
         }
     }
 
+    /// 所有“上一首”入口共用的能力判定：既能回退队列，也能重开当前首曲。
+    var canGoPrevious: Bool { queue.hasPrevious || canRestartCurrentSong }
+
     public func previous() {
         if canRestartCurrentSong {
             seek(to: 0)
@@ -1317,7 +1321,7 @@ public final class PlayerController: ObservableObject {
     @discardableResult
     private func loadPersistedState(restorePosition: Bool) -> Bool {
         guard let data = PersistenceStore.shared.loadQueue() else { return false }
-        queue.items = data.items
+        queue.items = ManagedLocalFileResolver.resolve(data.items)
         // 上下限都要夹：items 为空时 count-1 == -1，原先只夹上限会得到 -2 之类的非法下标
         queue.currentIndex = data.items.isEmpty
             ? -1

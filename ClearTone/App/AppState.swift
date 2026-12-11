@@ -108,6 +108,8 @@ public class AppState: ObservableObject {
     @Published private(set) var likedSongsLoadError: String?
     /// 加载代次：切换账号时旧请求不得写入
     private var userPlaylistsToken = UUID()
+    /// 同账号的列表读取也不能覆盖已成功的新建/改名/删除/增删歌曲。
+    private var playlistWriteRevision = 0
     /// 会话失效后置位，**写操作**据此禁用（`canPerformWrite`）。
     /// 注意它不再负责弹登录 —— 那件事走 `isLoginPresented`。
     @Published var needsReLogin = false
@@ -134,6 +136,7 @@ public class AppState: ObservableObject {
     private var likedWriteRevision = 0
     private var likedLoadToken = UUID()
     private let provider: MusicProvider
+    private let playlistWriter: any PlaylistWritingProvider
     /// 会话闸门与账号缓存的复位。这两个是**网易云专属**的内存副作用，
     /// 不放进 `MusicProvider`：一是本地/桩实现根本没这两样东西，
     /// 二是同名要求会和 `NeteaseProvider` 自己的 actor-isolated 方法抢名字 ——
@@ -147,22 +150,34 @@ public class AppState: ObservableObject {
 
     /// - Parameter provider: 注入点。生产用 `NeteaseProvider.shared`；单测用桩 ——
     ///   「登录之后到底有没有去拉喜欢的音乐和用户歌单」这条曾经只在 iOS 实机上才看得出来。
-    public init(provider: MusicProvider = NeteaseProvider.shared) {
+    public init(
+        provider: MusicProvider = NeteaseProvider.shared,
+        sessionOwner: NeteaseProvider? = nil,
+        playlistWriter: (any PlaylistWritingProvider)? = nil
+    ) {
         self.provider = provider
-        self.sessionOwner = NeteaseProvider.shared
+        self.playlistWriter = playlistWriter ?? NeteaseProvider.shared
+        self.sessionOwner = sessionOwner ?? (provider as? NeteaseProvider) ?? NeteaseProvider.shared
         // 磁盘缓存的读取不在这里做：@StateObject 的初值在首帧前求值，
         // 上千首 likedSongs 的 JSON 解码会造成启动停顿。改由 restoreLoginState()
         // 在 onAppear 后异步填充（那里本来就有一处相同的读取，顺手合并）。
         // 任意请求触发会话失效时，统一清理登录态并提示重新登录
         sessionExpiryObserver = NotificationCenter.default.addObserver(
             forName: .clearToneSessionExpired, object: nil, queue: .main
-        ) { [weak self] _ in
-            Task { @MainActor in self?.handleSessionExpired() }
+        ) { [weak self] notification in
+            guard let notice = notification.object as? SessionExpiryGuard.ExpiryNotice else { return }
+            Task { @MainActor in self?.handleSessionExpired(notice) }
         }
     }
 
-    private func handleSessionExpired() {
-        guard isLoggedIn || account != nil else { return }
+    private func handleSessionExpired(_ notice: SessionExpiryGuard.ExpiryNotice) {
+        guard isLoggedIn || account != nil,
+              account?.userID == notice.accountID,
+              let cookie = try? NeteaseProvider.loadLoginCookie(),
+              NeteaseProvider.sessionFingerprint(cookie: cookie) == notice.cookieFingerprint else {
+            // 探针完成后、通知投递前已经换号或换 Cookie：旧结果无权退出新会话。
+            return
+        }
         CTLog.security.warning("登录状态已失效，请重新登录")
         // **只清身份，不清用户数据。** 早期这里传的是 clearLikedCache: true，
         // 于是「网易云一次风控拒绝 → 弹扫码」会把本地红心（2808 首）与
@@ -325,6 +340,7 @@ public class AppState: ObservableObject {
         accountGeneration += 1
         likedLoadToken = UUID()
         userPlaylistsToken = UUID()
+        playlistWriteRevision &+= 1
         hasLoadedLikes = false
         hasLoadedLikedSongs = false
         likedIDs = []
@@ -346,8 +362,10 @@ public class AppState: ObservableObject {
     /// 都会串号，一律跳过（磁盘上的键按 owner 隔离，见 `PersistenceStore`）。
     private var cacheOwnerID: String? { account?.userID }
 
-    /// 把内存里的用户歌单按当前账号落盘
+    /// 把内存里的用户歌单按当前账号落盘。写版本同时推进，使任何更早发出的
+    /// 列表读取在返回后都不能覆盖这次成功写操作。
     private func persistUserPlaylistsCache() {
+        playlistWriteRevision &+= 1
         guard let owner = cacheOwnerID else { return }
         PersistenceStore.shared.saveCachedUserPlaylists(userPlaylists, owner: owner)
     }
@@ -367,6 +385,25 @@ public class AppState: ObservableObject {
     /// 写操作是否可用（未登录 / 会话失效一律不可用）
     var canPerformWrite: Bool { isLoggedIn && !needsReLogin }
 
+    func playlistCapabilities(for playlist: Playlist) -> PlaylistCapabilities {
+        PlaylistCapabilities.resolve(
+            playlist,
+            currentAccountID: account?.userID,
+            canPerformWrite: canPerformWrite,
+            userListEntry: userPlaylists.first { $0.id == playlist.id }
+        )
+    }
+
+    func canManagePlaylist(_ playlist: Playlist) -> Bool {
+        playlistCapabilities(for: playlist).canManage
+    }
+
+    /// 「添加到歌单」只能看到真正可写的自建歌单。收藏来的歌单即便出现在
+    /// 用户列表中也不能作为目标。
+    var writableUserPlaylists: [Playlist] {
+        userPlaylists.filter { playlistCapabilities(for: $0).canManage }
+    }
+
     // MARK: - 歌单写操作
 
     /// 新建歌单，成功后插入列表头部并打开它
@@ -375,14 +412,17 @@ public class AppState: ObservableObject {
         guard canPerformWrite else { return nil }
         let generation = accountGeneration
         do {
-            let created = try await social.createPlaylist(name: name, isPrivate: isPrivate)
+            var created = try await playlistWriter.createPlaylist(name: name, isPrivate: isPrivate)
             // 请求在途期间退出/换号：不得把上一个账号的歌单插进新账号的列表
             // 并落盘（否则 B 会看到 A 的「Road Trip」，重启也还在）。
             guard generation == accountGeneration else { return nil }
+            // 创建接口缺 creator 时，这次操作本身已证明归属当前账号。
+            if created.creatorID == nil { created.creatorID = account?.userID }
             userPlaylists.insert(created, at: 0)
             persistUserPlaylistsCache()
             return created
         } catch {
+            guard generation == accountGeneration else { return nil }
             CTLog.general.error("创建歌单失败: \(CTLog.sanitize(error.localizedDescription))")
             lastWriteError = error.ctUserMessage
             return nil
@@ -391,10 +431,10 @@ public class AppState: ObservableObject {
 
     /// 删除歌单（仅限自己创建的）
     func deletePlaylist(_ playlist: Playlist) async -> Bool {
-        guard canPerformWrite else { return false }
+        guard canManagePlaylist(playlist) else { return false }
         let generation = accountGeneration
         do {
-            try await social.deletePlaylist(id: playlist.id)
+            try await playlistWriter.deletePlaylist(id: playlist.id)
             // 服务端删除已完成；本地列表属于另一个账号时不动它
             guard generation == accountGeneration else { return true }
             userPlaylists.removeAll { $0.id == playlist.id }
@@ -403,6 +443,7 @@ public class AppState: ObservableObject {
             if selectedPlaylistID == playlist.id { currentPage = .myMusic }
             return true
         } catch {
+            guard generation == accountGeneration else { return false }
             CTLog.general.error("删除歌单失败: \(CTLog.sanitize(error.localizedDescription))")
             lastWriteError = error.ctUserMessage
             return false
@@ -410,10 +451,10 @@ public class AppState: ObservableObject {
     }
 
     func renamePlaylist(_ playlist: Playlist, to name: String) async -> Bool {
-        guard canPerformWrite else { return false }
+        guard canManagePlaylist(playlist) else { return false }
         let generation = accountGeneration
         do {
-            try await social.updatePlaylistName(id: playlist.id, name: name)
+            try await playlistWriter.updatePlaylistName(id: playlist.id, name: name)
             guard generation == accountGeneration else { return true }
             if let index = userPlaylists.firstIndex(where: { $0.id == playlist.id }) {
                 userPlaylists[index].name = name
@@ -421,6 +462,7 @@ public class AppState: ObservableObject {
             persistUserPlaylistsCache()
             return true
         } catch {
+            guard generation == accountGeneration else { return false }
             CTLog.general.error("重命名歌单失败: \(CTLog.sanitize(error.localizedDescription))")
             lastWriteError = error.ctUserMessage
             return false
@@ -432,26 +474,58 @@ public class AppState: ObservableObject {
     /// 成功后必须让歌单曲目缓存失效，否则用户会看到「加了但歌单没变」
     /// —— `PlaylistDetailView` 优先读 `cachedPlaylistTracks`。
     func modifyPlaylist(_ playlist: Playlist, songIDs: [String], add: Bool) async -> Bool {
-        guard canPerformWrite, !songIDs.isEmpty else { return false }
+        guard canManagePlaylist(playlist), !songIDs.isEmpty else { return false }
         let generation = accountGeneration
         do {
             if add {
-                try await social.addSongsToPlaylist(playlistID: playlist.id, songIDs: songIDs)
+                try await playlistWriter.addSongsToPlaylist(playlistID: playlist.id, songIDs: songIDs)
             } else {
-                try await social.removeSongsFromPlaylist(playlistID: playlist.id, songIDs: songIDs)
+                try await playlistWriter.removeSongsFromPlaylist(playlistID: playlist.id, songIDs: songIDs)
             }
-            await social.clearCache()
-            // 在途期间退出/换号：不得改新账号列表里同 id 歌单的曲目数并落盘
+            // 在途期间退出/换号：旧账号的写不能清掉新账号响应缓存或列表。
             guard generation == accountGeneration else { return true }
+            await playlistWriter.clearCache()
             if let index = userPlaylists.firstIndex(where: { $0.id == playlist.id }) {
                 userPlaylists[index].trackCount = max(0, userPlaylists[index].trackCount + (add ? songIDs.count : -songIDs.count))
-                // 与 create/delete/rename 一致：改了就要落盘，否则加删歌后
-                // 在下次整表刷新前重启，曲目数会退回旧值。
-                persistUserPlaylistsCache()
             }
+            // 目标不在当前列表时也要推进写版本，否则旧读取可覆盖这次成功写。
+            persistUserPlaylistsCache()
             return true
         } catch {
+            guard generation == accountGeneration else { return false }
             CTLog.general.error("\(add ? "添加" : "移除")歌曲失败: \(CTLog.sanitize(error.localizedDescription))")
+            lastWriteError = error.ctUserMessage
+            return false
+        }
+    }
+
+    /// 收藏 / 取消收藏歌单。成功后同步用户歌单列表与磁盘缓存，供卡片、
+    /// 详情菜单和「添加到歌单」目标共用同一份状态。
+    @discardableResult
+    func setPlaylistSubscription(_ playlist: Playlist, subscribe: Bool) async -> Bool {
+        guard canPerformWrite else { return false }
+        let capabilities = playlistCapabilities(for: playlist)
+        guard subscribe ? capabilities.canSubscribe : capabilities.canUnsubscribe else { return false }
+        let generation = accountGeneration
+        do {
+            try await playlistWriter.subscribePlaylist(id: playlist.id, subscribe: subscribe)
+            guard generation == accountGeneration else { return true }
+            if subscribe {
+                if let index = userPlaylists.firstIndex(where: { $0.id == playlist.id }) {
+                    userPlaylists[index].isSubscribed = true
+                } else {
+                    var added = playlist
+                    added.isSubscribed = true
+                    userPlaylists.append(added)
+                }
+            } else {
+                userPlaylists.removeAll { $0.id == playlist.id }
+            }
+            persistUserPlaylistsCache()
+            return true
+        } catch {
+            guard generation == accountGeneration else { return false }
+            CTLog.general.error("歌单收藏操作失败: \(CTLog.sanitize(error.localizedDescription))")
             lastWriteError = error.ctUserMessage
             return false
         }
@@ -492,8 +566,14 @@ public class AppState: ObservableObject {
         // 磁盘缓存按账号隔离读写；账号未定时只走内存
         let owner = cacheOwnerID
         do {
+            let netease = provider as? NeteaseProvider
             // 先取全量 id（约 60KB）—— 心形状态靠它判断，必须完整
-            let ids = try await provider.fetchLikedSongIDs()
+            let ids: [String]
+            if force, let netease {
+                ids = try await netease.fetchLikedSongIDs(forceRefresh: true)
+            } else {
+                ids = try await provider.fetchLikedSongIDs()
+            }
             guard generation == accountGeneration, dataContext == dataContextKey,
                   loadToken == likedLoadToken, writeRevision == likedWriteRevision,
                   !Task.isCancelled else { return }
@@ -504,8 +584,13 @@ public class AppState: ObservableObject {
             if let owner { PersistenceStore.shared.saveCachedLikedSongIDs(ids, owner: owner) }
             hasLoadedLikes = true
 
-            // 详情列表随后加载，不阻塞心形状态
-            let songs = try await provider.fetchLikedSongs()
+            // 详情列表随后加载，不阻塞心形状态；复用刚取得的 id 且刷新时越过两层缓存。
+            let songs: [Song]
+            if force, let netease {
+                songs = try await netease.fetchLikedSongs(ids: ids, forceRefresh: true)
+            } else {
+                songs = try await provider.fetchLikedSongs()
+            }
             guard generation == accountGeneration, dataContext == dataContextKey,
                   loadToken == likedLoadToken, writeRevision == likedWriteRevision,
                   !Task.isCancelled else { return }
@@ -529,27 +614,38 @@ public class AppState: ObservableObject {
     ///
     /// 先用本地缓存立即填充避免空白，再拉网络。带代次令牌，
     /// 切换账号后旧请求返回会被丢弃，不会串号。
-    func loadUserPlaylists() async {
+    func loadUserPlaylists(forceRefresh: Bool = false) async {
         guard isLoggedIn, !isLoadingUserPlaylists else { return }
         let token = UUID()
         userPlaylistsToken = token
         let generation = accountGeneration
-        if userPlaylists.isEmpty, let owner = cacheOwnerID {
+        let dataContext = dataContextKey
+        let writeRevision = playlistWriteRevision
+        let owner = cacheOwnerID
+        if userPlaylists.isEmpty, let owner {
             userPlaylists = PersistenceStore.shared.loadCachedUserPlaylists(owner: owner)
         }
         isLoadingUserPlaylists = true
         userPlaylistsLoadError = nil
         defer { if userPlaylistsToken == token { isLoadingUserPlaylists = false } }
         do {
-            let loaded = try await provider.fetchUserPlaylists()
+            let loaded: [Playlist]
+            if forceRefresh, let netease = provider as? NeteaseProvider {
+                loaded = try await netease.fetchUserPlaylists(forceRefresh: true)
+            } else {
+                loaded = try await provider.fetchUserPlaylists()
+            }
             guard userPlaylistsToken == token, generation == accountGeneration,
+                  dataContext == dataContextKey, writeRevision == playlistWriteRevision,
                   !Task.isCancelled else { return }
             userPlaylists = loaded
-            if let owner = cacheOwnerID {
+            if let owner {
                 PersistenceStore.shared.saveCachedUserPlaylists(loaded, owner: owner)
             }
         } catch {
-            guard userPlaylistsToken == token, generation == accountGeneration, !Task.isCancelled else { return }
+            guard userPlaylistsToken == token, generation == accountGeneration,
+                  dataContext == dataContextKey, writeRevision == playlistWriteRevision,
+                  !Task.isCancelled else { return }
             userPlaylistsLoadError = error.ctUserMessage
             CTLog.general.error("加载歌单失败: \(CTLog.sanitize(error.localizedDescription))")
         }

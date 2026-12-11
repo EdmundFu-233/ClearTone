@@ -18,6 +18,7 @@
 namespace ct {
 
 class NeteaseProvider;
+struct SessionIdentity;
 
 enum class Page {
     Discover,
@@ -113,6 +114,8 @@ public:
 
     QString dataContextKey() const;
     bool canPerformWrite() const { return m_isLoggedIn && !m_needsReLogin; }
+    bool canManagePlaylist(const Playlist& playlist) const;
+    QList<Playlist> writableUserPlaylists() const;
     int currentAccountGeneration() const { return m_accountGeneration; }
 
     Task<void> restoreLoginState();
@@ -120,10 +123,12 @@ public:
     Task<void> performLogout();
     void applyAccount(const AccountInfo& info);
 
-    Task<std::optional<Playlist>> createPlaylist(const QString& name, bool isPrivate);
-    Task<bool> deletePlaylist(const Playlist& playlist);
-    Task<bool> renamePlaylist(const Playlist& playlist, const QString& name);
-    Task<bool> modifyPlaylist(const Playlist& playlist, const QStringList& songIDs, bool add);
+    // 写操作协程按值持有跨挂起点参数，调用方菜单或窗口可能先销毁。
+    Task<std::optional<Playlist>> createPlaylist(QString name, bool isPrivate);
+    Task<bool> deletePlaylist(Playlist playlist);
+    Task<bool> renamePlaylist(Playlist playlist, QString name);
+    Task<bool> modifyPlaylist(Playlist playlist, QStringList songIDs, bool add);
+    Task<bool> setPlaylistSubscription(Playlist playlist, bool subscribe);
 
     QString lastWriteError() const { return m_lastWriteError; }
     void clearWriteError();
@@ -132,7 +137,7 @@ public:
     bool isLiked(const QString& songID) const;
     Task<void> loadLikedSongs(bool force = false);
     Task<void> loadUserPlaylists();
-    Task<bool> toggleLike(const Song& song);
+    Task<bool> toggleLike(Song song);
 
     QString likesWriteError() const { return m_likesWriteError; }
     int likeCooldownRemaining() const;
@@ -141,7 +146,7 @@ public:
     static bool isWriteThrottled(const MusicException& error);
 
 private:
-    void handleSessionExpired();
+    void handleSessionExpired(const SessionIdentity& identity);
     void clearSession(bool clearLikedCache);
     void resetAccountLibrary();
     bool ownsLibraryCache() const;

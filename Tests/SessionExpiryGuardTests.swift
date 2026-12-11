@@ -85,6 +85,38 @@ final class SessionExpiryGuardTests: XCTestCase {
         XCTAssertFalse(guard_.isProbing)
     }
 
+    func testLateProbeFromResetSessionCannotAffectNewProbe() throws {
+        var guard_ = SessionExpiryGuard()
+        _ = guard_.noteRejection()
+        _ = guard_.noteRejection()
+        let old = try XCTUnwrap(guard_.activeProbe)
+        guard_.reset()
+        _ = guard_.noteRejection()
+        _ = guard_.noteRejection()
+        let current = try XCTUnwrap(guard_.activeProbe)
+        XCTAssertNotEqual(old, current)
+
+        for verdict in [SessionExpiryGuard.ProbeVerdict.alive, .unauthenticated, .indeterminate] {
+            XCTAssertEqual(guard_.resolveProbe(ticket: old, verdict: verdict), .ignore)
+            XCTAssertEqual(guard_.activeProbe, current)
+            XCTAssertTrue(guard_.isProbing)
+            XCTAssertEqual(guard_.suspicionCount, 2)
+        }
+        XCTAssertEqual(guard_.resolveProbe(ticket: current, verdict: .alive), .sessionAlive)
+    }
+
+    func testIndeterminateProbeKeepsIdentityAndAllowsLaterValidation() throws {
+        var guard_ = SessionExpiryGuard()
+        _ = guard_.noteRejection()
+        _ = guard_.noteRejection()
+        let ticket = try XCTUnwrap(guard_.activeProbe)
+        XCTAssertEqual(guard_.resolveProbe(ticket: ticket, verdict: .indeterminate), .sessionIndeterminate)
+        XCTAssertFalse(guard_.isProbing)
+        XCTAssertEqual(guard_.suspicionCount, 0)
+        XCTAssertEqual(guard_.noteRejection(), .ignore)
+        XCTAssertEqual(guard_.noteRejection(), .probeSession)
+    }
+
     // MARK: - 重入
 
     /// 探针自己返回 301 时不能再触发一轮探针，否则无限递归。

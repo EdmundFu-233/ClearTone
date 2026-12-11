@@ -42,21 +42,45 @@ cleanup() { rm -rf "$TEST_STORAGE"; }
 trap cleanup EXIT
 
 LOG="$(mktemp -t cleartone-xctest).log"
+: > "$LOG"
 
-run() {
-  if [ $# -gt 0 ]; then
-    xcrun xctest -XCTest "$1" build/Debug/ClearToneTests.xctest
-  else
-    xcrun xctest build/Debug/ClearToneTests.xctest
-  fi
-}
+STATUS=0
+TOTAL_CASES=0
+if [ "$#" -eq 0 ]; then
+  set +e
+  xcrun xctest build/Debug/ClearToneTests.xctest >> "$LOG" 2>&1
+  STATUS=$?
+  set -e
+  TOTAL_CASES=$(grep -c "^Test Case .* started\\." "$LOG" || true)
+else
+  # 一个 -XCTest 只接受一个选择器。逐个运行才能覆盖命令行里的每一个类，
+  # 并能识别「选择器拼错、0 个用例但进程仍返回 0」的假绿。
+  for SELECTOR in "$@"; do
+    SELECTOR_LOG="$(mktemp -t cleartone-xctest-selector).log"
+    set +e
+    xcrun xctest -XCTest "$SELECTOR" build/Debug/ClearToneTests.xctest > "$SELECTOR_LOG" 2>&1
+    SELECTOR_STATUS=$?
+    set -e
+    cat "$SELECTOR_LOG" >> "$LOG"
+    SELECTOR_CASES=$(grep -c "^Test Case .* started\\." "$SELECTOR_LOG" || true)
+    TOTAL_CASES=$((TOTAL_CASES + SELECTOR_CASES))
+    if [ "$SELECTOR_STATUS" -ne 0 ]; then
+      STATUS="$SELECTOR_STATUS"
+    elif [ "$SELECTOR_CASES" -eq 0 ]; then
+      echo "选择器 '$SELECTOR' 没有匹配到任何 XCTest 用例" >> "$LOG"
+      STATUS=1
+    fi
+    rm -f "$SELECTOR_LOG"
+  done
+fi
 
-set +e
-run "$@" > "$LOG" 2>&1
-STATUS=$?
-set -e
-
-grep -E "^(Test Suite 'All tests'|Test Suite 'ClearToneTests)" -A 1 "$LOG" | tail -2 || true
+if [ "$TOTAL_CASES" -eq 0 ] && [ "$STATUS" -eq 0 ]; then
+  STATUS=1
+fi
+echo "XCTest 实际执行：$TOTAL_CASES 项"
+if [ "$STATUS" -ne 0 ] && [ "$TOTAL_CASES" -eq 0 ]; then
+  echo "⚠️  没有执行到测试用例，这次运行不能视为通过"
+fi
 # 跳过数必须显式报出来：XCTSkip 会让用例「不失败」，
 # 一次 6 条全跳过的运行和一次全绿在默认输出里长得一模一样。
 SKIPPED=$(grep -c "was skipped" "$LOG" || true)
@@ -67,7 +91,7 @@ fi
 
 if [ "$STATUS" -ne 0 ]; then
   echo "--- 失败详情 ---"
-  grep -E "error:|failed \(" "$LOG" | head -40
+  grep -E "error:|failed \(|选择器|没有执行到测试用例" "$LOG" | head -40
   echo "--- 完整日志：$LOG"
   exit "$STATUS"
 fi

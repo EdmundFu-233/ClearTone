@@ -183,7 +183,7 @@ struct IOSNowPlayingView: View {
                     Image(systemName: "backward.end.fill").font(.title2)
                         .frame(width: 44, height: 44).contentShape(Rectangle())
                 }
-                .disabled(!player.queue.hasPrevious && !player.canRestartCurrentSong)
+                .disabled(!player.canGoPrevious)
                 .accessibilityLabel(player.canRestartCurrentSong ? "从头播放" : "上一首")
             }
             Spacer(minLength: 0)

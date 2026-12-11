@@ -26,5 +26,8 @@ echo "=== 构建 ==="
 JOBS="$(sysctl -n hw.ncpu 2>/dev/null || nproc 2>/dev/null || echo 4)"
 cmake --build "$BUILD_DIR" -j"$JOBS"
 
+echo "=== Qt Provider / Rust helper 路由契约 ==="
+python3 "$WINDOWS_DIR/../scripts/probes/windows-route-contract.py"
+
 echo "=== 运行测试 ==="
 ctest --test-dir "$BUILD_DIR" --output-on-failure "$@"

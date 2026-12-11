@@ -11,32 +11,45 @@ public actor LocalProvider: MusicProvider {
     public let displayName = "本地音乐"
 
     private var importedSongs: [Song] = []
-    private let supportedExtensions = ["mp3", "m4a", "aac", "wav", "flac", "aiff", "alac"]
 
     public init() {}
 
     // MARK: - 导入
 
     public func importFiles(_ urls: [URL]) async throws -> [Song] {
-        var songs: [Song] = []
-        // `contains` 只看已入库的 `importedSongs`，不看本次调用里已收下的 ——
-        // 同一批里出现两条相同路径（或目录遍历同时给出符号链接与目标）就会重复导入。
+        try await importFilesWithReport(urls).songs
+    }
+
+    func importFilesWithReport(_ urls: [URL]) async throws -> LocalImportReport {
+        var report = LocalImportReport()
         var seen = Set(importedSongs.compactMap { $0.localFileURL?.standardizedFileURL.path })
         for url in urls {
-            let ext = url.pathExtension.lowercased()
-            guard supportedExtensions.contains(ext) else { continue } // 跳过不支持的文件，不打断整批导入
-            guard seen.insert(url.standardizedFileURL.path).inserted else { continue } // 批内 + 批间去重
+            try Task.checkCancellation()
+            guard LocalAudioFormatPolicy.supports(url) else {
+                report.skipped += 1
+                continue
+            }
+            guard seen.insert(url.standardizedFileURL.path).inserted else {
+                report.skipped += 1
+                continue
+            }
             if let song = await parseMetadata(url: url) {
-                songs.append(song)
+                report.songs.append(song)
+            } else {
+                report.failed += 1
             }
         }
-        importedSongs.append(contentsOf: songs)
+        importedSongs.append(contentsOf: report.songs)
         persistLibrary()
-        return songs
+        return report
     }
 
     public func scanDirectory(_ url: URL) async throws -> [Song] {
-        var songs: [Song] = []
+        try await scanDirectoryWithReport(url).songs
+    }
+
+    func scanDirectoryWithReport(_ url: URL) async throws -> LocalImportReport {
+        var report = LocalImportReport()
         var seen = Set(importedSongs.compactMap { $0.localFileURL?.standardizedFileURL.path })
         let enumerator = FileManager.default.enumerator(
             at: url,
@@ -46,16 +59,23 @@ public actor LocalProvider: MusicProvider {
 
         while let fileURL = enumerator?.nextObject() as? URL {
             try Task.checkCancellation()
-            let ext = fileURL.pathExtension.lowercased()
-            guard supportedExtensions.contains(ext) else { continue }
-            guard seen.insert(fileURL.standardizedFileURL.path).inserted else { continue }
+            guard LocalAudioFormatPolicy.supports(fileURL) else {
+                report.skipped += 1
+                continue
+            }
+            guard seen.insert(fileURL.standardizedFileURL.path).inserted else {
+                report.skipped += 1
+                continue
+            }
             if let song = await parseMetadata(url: fileURL) {
-                songs.append(song)
+                report.songs.append(song)
+            } else {
+                report.failed += 1
             }
         }
-        importedSongs.append(contentsOf: songs)
+        importedSongs.append(contentsOf: report.songs)
         persistLibrary()
-        return songs
+        return report
     }
 
     /// 当前曲库（视图刷新用）

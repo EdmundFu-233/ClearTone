@@ -870,11 +870,10 @@ void SongListView::showContextMenu(const QPoint& position)
             detach(app.toggleLike(song));
         })->setEnabled(!app.isLikeWriteCoolingDown());
     }
-    if (song.source == SongSource::Netease && app.canPerformWrite() && !app.userPlaylists().isEmpty()) {
+    const QList<Playlist> writablePlaylists = app.writableUserPlaylists();
+    if (song.source == SongSource::Netease && app.canPerformWrite() && !writablePlaylists.isEmpty()) {
         QMenu* addTo = menu.addMenu(QStringLiteral("添加到歌单"));
-        const QList<Playlist> playlists = app.userPlaylists();
-        for (const Playlist& playlist : playlists) {
-            if (playlist.isSubscribed) continue;
+        for (const Playlist& playlist : writablePlaylists) {
             const Playlist captured = playlist;
             addTo->addAction(captured.name, [&app, captured, song] {
                 detach(app.modifyPlaylist(captured, {song.id}, true));

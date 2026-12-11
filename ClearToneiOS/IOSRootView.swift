@@ -199,7 +199,7 @@ struct IOSSongRow: View {
                     NavigationLink("歌曲评论") { IOSCommentsView(song: song) }
                     if appState.canPerformWrite {
                         Menu("添加到歌单") {
-                            ForEach(appState.userPlaylists.filter { !$0.isSubscribed }) { playlist in
+                            ForEach(appState.writableUserPlaylists) { playlist in
                                 Button(playlist.name) { Task { _ = await appState.modifyPlaylist(playlist, songIDs: [song.id], add: true) } }
                             }
                         }

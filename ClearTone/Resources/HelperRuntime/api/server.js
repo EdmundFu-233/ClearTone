@@ -6,7 +6,8 @@ const express = require('express')
 const request = require('./util/request')
 const packageJSON = require('./package.json')
 const exec = require('child_process').exec
-const cache = require('./util/apicache').middleware
+const apicache = require('./util/apicache')
+const cache = apicache.middleware
 const { cookieToJson } = require('./util/index')
 const fileUpload = require('express-fileupload')
 const decode = require('safe-decode-uri-component')
@@ -470,6 +471,16 @@ async function constructServer(moduleDefs) {
           res.redirect(moduleResponse.status || 302, moduleResponse.redirectUrl)
           return
         }
+
+        // 写请求成功后，此前缓存的 GET（用户歌单、详情、私信等）可能已经是
+        // 旧状态。只清成功写，不把所有 GET 一律改成无缓存；普通浏览仍命中
+        // 两分钟 apicache，显式刷新继续通过 X-ApiCache-Bypass 越过它。
+        const bodyCode = moduleResponse.body && moduleResponse.body.code
+        const writeSucceeded =
+          req.method !== 'GET' &&
+          moduleResponse.status < 400 &&
+          (bodyCode === undefined || bodyCode === null || bodyCode === 200)
+        if (writeSucceeded) apicache.clear()
 
         res.status(moduleResponse.status).send(moduleResponse.body)
       } catch (/** @type {*} */ moduleResponse) {

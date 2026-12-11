@@ -10,7 +10,11 @@ private actor MobileFixtureProvider: MobileLoginProvider {
     var failPage = false
     private(set) var accountCalls = 0
     private(set) var pages: [Int] = []
+    private(set) var detailCalls = 0
+    private(set) var orderedIDPages: [[String]] = []
     private var trackCount = 250
+    private var useOrderedTrackIDs = false
+    func setOrderedTrackIDs(_ value: Bool) { useOrderedTrackIDs = value }
     func setTrackCount(_ value: Int) { trackCount = value }
     func holdAccount(_ gate: ManualGate) { accountGate = gate }
     func holdTracks(_ gate: ManualGate) { trackGate = gate }
@@ -29,13 +33,32 @@ private actor MobileFixtureProvider: MobileLoginProvider {
     }
     func search(query: String, type: SearchType, page: Int, limit: Int) async throws -> SearchResult { SearchResult() }
     func fetchPlaylistDetail(id: String) async throws -> PlaylistDetail {
-        PlaylistDetail(playlist: Playlist(id: id, name: id, source: .netease), tracks: [song(id, 0)], totalTrackCount: trackCount)
+        detailCalls += 1
+        let ids = useOrderedTrackIDs ? (0..<trackCount).map { "\(id)-\($0)" } : nil
+        return PlaylistDetail(
+            playlist: Playlist(id: id, name: id, source: .netease),
+            tracks: [song(id, 0)], totalTrackCount: trackCount,
+            orderedTrackIDs: ids
+        )
     }
     func fetchPlaylistTracks(id: String, page: Int, limit: Int) async throws -> [Song] {
+        try await fetchPlaylistTracks(
+            id: id, page: page, limit: limit, forceRefresh: false, orderedTrackIDs: nil
+        )
+    }
+    func fetchPlaylistTracks(
+        id: String, page: Int, limit: Int, forceRefresh: Bool,
+        orderedTrackIDs: [String]?
+    ) async throws -> [Song] {
         pages.append(page)
         let gate = trackGate; trackGate = nil
         if let gate { await gate.wait() }
         if failPage { failPage = false; throw MusicError.networkUnavailable }
+        if let orderedTrackIDs {
+            let slice = Array(orderedTrackIDs.dropFirst((page - 1) * limit).prefix(limit))
+            orderedIDPages.append(slice)
+            return slice.map { Song(id: $0, title: "track", artists: [], source: .netease) }
+        }
         let count = page < 3 ? 100 : 50
         return (0..<count).map { song(id, (page - 1) * limit + $0) }
     }
@@ -109,6 +132,16 @@ final class MobileSessionsTests: XCTestCase {
         XCTAssertFalse(saved)
         XCTAssertNotNil(session.errorMessage)
         XCTAssertNil(session.account)
+    }
+    func testCredentialPersistenceFailureDoesNotPublishLoginSuccess() async {
+        let provider = MobileFixtureProvider()
+        let session = MobileLoginSession(provider: provider) { _, _ in
+            throw MusicError.unknown("fixture persistence failure")
+        }
+        await session.login(cookie: "MUSIC_U=new")
+        XCTAssertNil(session.account)
+        XCTAssertNotNil(session.errorMessage)
+        XCTAssertFalse(session.isLoading)
     }
     func testExpiredQRCodeStopsPollingWithoutSaving() async {
         let provider = MobileFixtureProvider()
@@ -192,6 +225,63 @@ final class MobileSessionsTests: XCTestCase {
 
     /// 专辑/歌手分支原先直接 `songs = detail.tracks` 没过去重。
     /// 上游返回重复 id 时 SwiftUI 的 `ForEach` 会因为 Identifiable 重复而崩溃。
+    func testPreparePlayAllLoadsEveryPageInOrderWithoutDuplicates() async {
+        let provider = MobileFixtureProvider()
+        let session = MobileCollectionSession(provider: provider)
+        await session.load(.playlist("A"))
+        XCTAssertEqual(session.songs.count, 100)
+        let complete = await session.preparePlayAll()
+        XCTAssertEqual(complete?.count, 250)
+        XCTAssertEqual(complete?.map(\.id), (0..<250).map { "A-\($0)" })
+        XCTAssertEqual(Set(complete?.map(\.id) ?? []).count, 250)
+        XCTAssertFalse(session.hasMore)
+        XCTAssertNil(session.playAllError)
+    }
+
+    func testPlayAllPageFailureKeepsLoadedPagesAndRetryContinuesSamePage() async {
+        let provider = MobileFixtureProvider()
+        let session = MobileCollectionSession(provider: provider)
+        await session.load(.playlist("A"))
+        await provider.setFailure(page: true)
+        let failed = await session.preparePlayAll()
+        XCTAssertNil(failed)
+        XCTAssertEqual(session.songs.count, 100, "失败不得清掉已加载页")
+        XCTAssertNotNil(session.playAllError)
+        let retried = await session.preparePlayAll()
+        XCTAssertEqual(retried?.count, 250)
+        let pages = await provider.pages
+        XCTAssertEqual(pages, [1, 2, 2, 3])
+    }
+
+    func testRefreshFailureKeepsContentButContextChangeClearsIt() async {
+        let provider = MobileFixtureProvider()
+        let session = MobileCollectionSession(provider: provider)
+        await session.load(.playlist("A"), contextKey: "account-A")
+        XCTAssertEqual(session.songs.count, 100)
+        await provider.setFailure(page: true)
+        await session.load(.playlist("A"), forceRefresh: true, contextKey: "account-A")
+        XCTAssertEqual(session.songs.count, 100)
+        XCTAssertNotNil(session.errorMessage)
+
+        await provider.setFailure(page: true)
+        await session.load(.playlist("A"), forceRefresh: true, contextKey: "account-B")
+        XCTAssertTrue(session.songs.isEmpty, "换账号必须立即清掉旧内容，即使新请求失败")
+    }
+
+    func testOrderedIDsReuseSingleDetailAndFetchPagesByID() async {
+        let provider = MobileFixtureProvider()
+        await provider.setOrderedTrackIDs(true)
+        let session = MobileCollectionSession(provider: provider)
+        await session.load(.playlist("A"))
+        await session.preparePlayAll()
+        let detailCalls = await provider.detailCalls
+        XCTAssertEqual(detailCalls, 1, "一次加载周期只应请求一次完整详情")
+        let pages = await provider.orderedIDPages
+        XCTAssertEqual(pages.map(\.count), [100, 100, 50])
+        XCTAssertEqual(pages[0].first, "A-0")
+        XCTAssertEqual(pages[2].last, "A-249")
+    }
+
     func testAlbumAndArtistListsAreDeduplicated() async {
         let provider = MobileFixtureProvider()
         let session = MobileCollectionSession(provider: provider)

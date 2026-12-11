@@ -93,6 +93,10 @@ grep -E "error:|BUILD SUCCEEDED" "$BUILD_LOG" | head -5 || true
 
 SRC="build/Release/$APP_NAME.app"
 [ -d "$SRC" ] || { echo "错误：未产出 $SRC" >&2; exit 1; }
+# project.yml 的 macOS preBuildPhase 已按允许清单 staging；这里再检查实际
+# 构建产物，防止以后误加 folder reference 后把 node 2 / 测试文档重新带进包。
+/usr/bin/python3 scripts/stage_helper_runtime.py \
+  --check "$SRC/Contents/Resources/HelperRuntime"
 
 # ---- 3. 复制到普通文件系统并清属性 -------------------------------------
 log "复制到 $STAGE 并清理扩展属性"

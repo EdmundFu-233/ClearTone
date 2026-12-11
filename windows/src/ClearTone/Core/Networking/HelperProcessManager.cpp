@@ -90,6 +90,8 @@ QString HelperProcessManager::runtimeRoot()
 QString HelperProcessManager::resolveRuntimeDirectory()
 {
     const QString bundled = runtimeRoot();
+    // 显式测试/部署覆盖必须严格生效：不存在时应失败，而不是回退到源码目录。
+    if (!qEnvironmentVariableIsEmpty("CLEARTONE_HELPER_ROOT")) return bundled;
     if (QDir(bundled).exists()) return bundled;
 
     QDir directory(QCoreApplication::applicationDirPath());
@@ -255,7 +257,18 @@ Task<void> HelperProcessManager::performStart(CancellationToken ct)
         });
 
     process->start();
-    if (!process->waitForStarted(10000)) {
+    // 不在 GUI 线程 waitForStarted：慢磁盘/杀软扫描时窗口会整段无响应。
+    // 状态轮询通过 ct::Delay 让出事件循环，启动失败仍由 state/error 判定。
+    QElapsedTimer startTimer;
+    startTimer.start();
+    while (process->state() == QProcess::Starting && startTimer.elapsed() < 10000) {
+        if (ct.isCancellationRequested()) {
+            stopProcess();
+            throw MusicException::cancelled();
+        }
+        co_await Delay(25, ct);
+    }
+    if (process->state() != QProcess::Running) {
         const QString message = QStringLiteral("启动失败: %1").arg(process->errorString());
         stopProcess();
         setState({HelperState::Kind::Failed, 0, message});
@@ -311,17 +324,39 @@ Awaitable<bool> HelperProcessManager::checkHealth()
     }};
 }
 
-void HelperProcessManager::stop()
+Task<void> HelperProcessManager::stop(CancellationToken ct)
 {
     m_monitoring = false;
     if (m_monitorTimer) m_monitorTimer->stop();
     if (m_restartTimer) m_restartTimer->stop();
-    stopProcess();
+    m_stopping = true;
+    QProcess* process = m_process;
+    if (process != nullptr && process->state() != QProcess::NotRunning) {
+        process->terminate();
+        QElapsedTimer timer;
+        timer.start();
+        while (process->state() != QProcess::NotRunning && timer.elapsed() < 2000) {
+            co_await Delay(25, ct);
+        }
+        if (process->state() != QProcess::NotRunning) {
+            process->kill();
+            timer.restart();
+            while (process->state() != QProcess::NotRunning && timer.elapsed() < 1000) {
+                co_await Delay(25, ct);
+            }
+        }
+    }
+    if (process != nullptr) process->deleteLater();
+    if (m_process == process) m_process = nullptr;
+    cleanup();
+    m_stopping = false;
+    setState({HelperState::Kind::Stopped, 0, {}});
+    CTLog::helper().info(QStringLiteral("辅助进程已停止"));
 }
 
 Task<void> HelperProcessManager::restart(CancellationToken ct)
 {
-    stopProcess();
+    co_await stop(ct);
     co_await Delay(500, ct);
     co_await start(ct);
 }
@@ -331,14 +366,17 @@ void HelperProcessManager::stopProcess()
     m_stopping = true;
     if (m_process != nullptr) {
         QProcess* process = m_process;
+        // 不阻塞 GUI 线程：先 terminate，超时由事件循环中的 QTimer 强制 kill。
+        connect(process, qOverload<int, QProcess::ExitStatus>(&QProcess::finished),
+            process, &QObject::deleteLater);
         if (process->state() != QProcess::NotRunning) {
             process->terminate();
-            if (!process->waitForFinished(2000)) {
-                process->kill();
-                process->waitForFinished(1000);
-            }
+            QTimer::singleShot(2000, process, [process] {
+                if (process->state() != QProcess::NotRunning) process->kill();
+            });
+        } else {
+            process->deleteLater();
         }
-        process->deleteLater();
         m_process = nullptr;
     }
     cleanup();

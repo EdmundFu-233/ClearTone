@@ -491,7 +491,11 @@ void MyMusicView::render()
 
     QList<QWidget*> cards;
     cards.append(buildLikedCard());
-    for (const Playlist& playlist : playlists) cards.append(buildPlaylistCard(playlist));
+    for (const Playlist& playlist : playlists) {
+        // 我喜欢的音乐已有专用卡片，不能重复成可删除的普通歌单。
+        if (playlist.specialType && *playlist.specialType == 5) continue;
+        cards.append(buildPlaylistCard(playlist));
+    }
     m_bodyLayout->addWidget(ui::cardGrid(cards));
     m_bodyLayout->addWidget(buildRecentEntry());
     if (QWidget* subscriptions = buildSubscriptionsSection()) {
@@ -557,11 +561,16 @@ QWidget* MyMusicView::buildPlaylistCard(const Playlist& playlist)
     connect(card, &QWidget::customContextMenuRequested, this, [this, card, copy](const QPoint& position) {
         QMenu menu(card);
         menu.addAction(QStringLiteral("打开"), [copy] { AppState::shared().openPlaylist(copy.id); });
-        const bool canWrite = AppState::shared().canPerformWrite();
+        const bool canManage = AppState::shared().canManagePlaylist(copy);
         QAction* rename = menu.addAction(QStringLiteral("重命名"), [this, copy] { showRenameDialog(copy); });
         QAction* remove = menu.addAction(QStringLiteral("删除"), [this, copy] { showDeleteDialog(copy); });
-        rename->setEnabled(canWrite);
-        remove->setEnabled(canWrite);
+        rename->setEnabled(canManage);
+        remove->setEnabled(canManage);
+        if (!canManage && copy.isSubscribed && AppState::shared().canPerformWrite()) {
+            menu.addAction(QStringLiteral("取消收藏"), [copy] {
+                detach(AppState::shared().setPlaylistSubscription(copy, false));
+            });
+        }
         menu.exec(card->mapToGlobal(position));
     });
     return card;

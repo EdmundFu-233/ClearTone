@@ -9,6 +9,17 @@
 
 namespace ct {
 
+QNetworkRequest::RedirectPolicy redirectPolicyFor(const QHash<QString, QString>& headers)
+{
+    for (auto it = headers.constBegin(); it != headers.constEnd(); ++it) {
+        if (it.key().compare(QStringLiteral("X-CT-Token"), Qt::CaseInsensitive) == 0
+            || it.key().compare(QStringLiteral("X-CT-Cookie"), Qt::CaseInsensitive) == 0) {
+            return QNetworkRequest::SameOriginRedirectPolicy;
+        }
+    }
+    return QNetworkRequest::NoLessSafeRedirectPolicy;
+}
+
 MusicException mapReplyError(QNetworkReply::NetworkError error, int statusCode, bool helperBacked)
 {
     Q_UNUSED(statusCode);
@@ -57,8 +68,8 @@ Awaitable<HTTPResponse> HTTPClient::send(HTTPRequest request, CancellationToken 
         auto impl = [](HTTPClient* client, HTTPRequest request, CancellationToken ct,
                        Callback<HTTPResponse> callback) {
             QNetworkRequest networkRequest(request.url);
-            networkRequest.setAttribute(QNetworkRequest::RedirectPolicyAttribute,
-                QNetworkRequest::NoLessSafeRedirectPolicy);
+            networkRequest.setAttribute(
+                QNetworkRequest::RedirectPolicyAttribute, redirectPolicyFor(request.headers));
             if (request.timeoutMs > 0) networkRequest.setTransferTimeout(request.timeoutMs);
             for (auto it = request.headers.constBegin(); it != request.headers.constEnd(); ++it) {
                 networkRequest.setRawHeader(it.key().toUtf8(), it.value().toUtf8());

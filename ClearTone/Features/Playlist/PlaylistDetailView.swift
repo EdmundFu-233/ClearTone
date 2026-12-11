@@ -20,12 +20,18 @@ struct PlaylistDetailView: View {
     @State private var deleteTarget: Playlist?
     @State private var pendingRemoval: [String] = []
     @State private var showRemoveConfirm = false
+    @State private var playAllPending = false
+    @State private var playAllError: String?
+    @State private var isStreamingTracks = false
+    @State private var playAllQueueSnapshot: [UUID] = []
+    @State private var loadingPlaylistID = ""
 
     private let provider = NeteaseProvider.shared
 
-    /// 是不是自己创建的歌单（决定能否改名/删除/增删曲目）
+    /// 管理权只由 creator.userId 推导；同为“我的歌单列表成员”不等于自建。
     private var isOwned: Bool {
-        appState.userPlaylists.contains { $0.id == playlistID }
+        guard let playlist = detail?.playlist else { return false }
+        return appState.canManagePlaylist(playlist)
     }
 
     private var tracks: [Song] { detail?.tracks ?? [] }
@@ -76,23 +82,44 @@ struct PlaylistDetailView: View {
 
                         HStack(spacing: CTSpacing.md) {
                             Button {
-                                player.play(songs: tracks, startAt: 0)
+                                if tracks.count < detail.totalTrackCount || isStreamingTracks {
+                                    guard !playAllPending else { return }
+                                    playAllPending = true
+                                    playAllError = nil
+                                    playAllQueueSnapshot = player.queue.items.map(\.id)
+                                    // 分页已经失败/未在补：重新加载，成功后按完整清单播放。
+                                    if !isStreamingTracks {
+                                        Task { await load() }
+                                    }
+                                } else {
+                                    player.play(songs: tracks, startAt: 0)
+                                }
                             } label: {
-                                Label("播放全部", systemImage: "play.fill")
+                                if playAllPending {
+                                    ProgressView().controlSize(.small)
+                                    Text("正在准备全部曲目…")
+                                } else {
+                                    Label("播放全部", systemImage: "play.fill")
+                                }
                             }
                             .buttonStyle(.borderedProminent)
-                            .disabled(tracks.isEmpty)
+                            .disabled(tracks.isEmpty || playAllPending)
 
                             PlaylistActionsMenu(
                                 playlist: detail.playlist,
                                 isOwned: isOwned,
-                                isSubscribed: isSubscribed ?? false,
+                                isSubscribed: isSubscribed ?? detail.playlist.isSubscribed,
                                 onSubscribe: { newValue in
                                     await subscribePlaylist(newValue)
                                 },
                                 onRename: isOwned ? { renameTarget = detail.playlist } : nil,
                                 onDelete: isOwned ? { deleteTarget = detail.playlist } : nil
                             )
+                        }
+                        if let playAllError {
+                            Text(playAllError)
+                                .font(CTTypography.caption)
+                                .foregroundStyle(.orange)
                         }
                     }
                     Spacer()
@@ -119,7 +146,9 @@ struct PlaylistDetailView: View {
         .background(CTColors.background(for: colorScheme))
         .sheet(item: $renameTarget) { playlist in
             PlaylistNameSheet(mode: .rename(playlist)) { name in
-                await appState.renamePlaylist(playlist, to: name)
+                let renamed = await appState.renamePlaylist(playlist, to: name)
+                if renamed { detail?.playlist.name = name }
+                return renamed
             } onCancel: {
                 renameTarget = nil
             }
@@ -155,12 +184,10 @@ struct PlaylistDetailView: View {
     // MARK: - 写操作
 
     private func subscribePlaylist(_ subscribe: Bool) async {
-        do {
-            try await provider.subscribePlaylist(id: playlistID, subscribe: subscribe)
+        guard let playlist = detail?.playlist else { return }
+        if await appState.setPlaylistSubscription(playlist, subscribe: subscribe) {
             isSubscribed = subscribe
-        } catch {
-            appState.clearWriteError()
-            errorMessage = error.ctUserMessage
+            detail?.playlist.isSubscribed = subscribe
         }
     }
 
@@ -172,17 +199,26 @@ struct PlaylistDetailView: View {
         // 后果是在 A 歌单移除歌曲的请求在途时点开 B 歌单，
         // `removeAll` 会作用到 B 的曲目上，B 里同名的那一行无中生有地消失。
         guard ok, loadToken == token else { return }
-        // 本地先移除，避免用户以为没生效；下次进入会从服务端重新校准
+        // 写成功后作废旧分页：否则仍在途的批次会把刚移除的歌追加回来。
+        loadToken = UUID()
         detail?.tracks.removeAll { ids.contains($0.id) }
+        detail?.totalTrackCount = max(0, (detail?.totalTrackCount ?? 0) - ids.count)
     }
 
     private func load() async {
         guard !playlistID.isEmpty else { return }
+        if loadingPlaylistID != playlistID {
+            loadingPlaylistID = playlistID
+            playAllPending = false
+            playAllQueueSnapshot = []
+        }
         // 领取新代次并立即作废旧代次的所有在途写入
         let token = UUID()
         loadToken = token
         isLoading = true
         errorMessage = nil
+        playAllError = nil
+        isStreamingTracks = false
         // 切歌单时先清空上一个歌单的内容，避免新旧混排
         detail = nil
 
@@ -197,9 +233,13 @@ struct PlaylistDetailView: View {
                 loaded.tracks = cached.songs
                 detail = loaded
                 isLoading = false
+                if cached.isFresh, cached.songs.count >= loaded.totalTrackCount {
+                    finishPendingPlayAll(cached.songs)
+                }
             } catch {
                 guard loadToken == token else { return }
                 errorMessage = error.ctUserMessage
+                playAllPending = false
                 isLoading = false
                 return
             }
@@ -219,7 +259,11 @@ struct PlaylistDetailView: View {
 
             // 2. 其余分页并发拉取，边到边追加
             guard loaded.totalTrackCount > loaded.tracks.count,
-                  loaded.totalTrackCount > 0 else { return }
+                  loaded.totalTrackCount > 0 else {
+                finishPendingPlayAll(loaded.tracks)
+                return
+            }
+            isStreamingTracks = true
             // 按 id 去重：`/playlist/detail` 已经带了前若干首，而
             // `streamPlaylistTracks` 是从**第 1 页**开始发的，两边重叠。
             // 直接 append 会把同一批歌追加两遍 —— 2808 首的歌单能渲染出
@@ -239,12 +283,31 @@ struct PlaylistDetailView: View {
                 current.tracks = accumulated
                 detail = current
             }
+            guard loadToken == token else { return }
+            isStreamingTracks = false
+            finishPendingPlayAll(accumulated)
         } catch {
             guard loadToken == token else { return }
+            isStreamingTracks = false
+            playAllPending = false
             errorMessage = error.ctUserMessage
         }
         guard loadToken == token else { return }
         isLoading = false
+    }
+
+    private func finishPendingPlayAll(_ songs: [Song]) {
+        guard playAllPending else { return }
+        playAllPending = false
+        guard player.queue.items.map(\.id) == playAllQueueSnapshot else {
+            playAllError = "等待期间播放队列已切换，已取消本次播放全部"
+            return
+        }
+        guard !songs.isEmpty else {
+            playAllError = "没有可播放的曲目"
+            return
+        }
+        player.play(songs: songs, startAt: 0)
     }
 
     /// 缓存未过期时的静默校准：重拉 `playlist/detail` 与全部曲目分页，**绕过响应缓存**。
@@ -254,11 +317,18 @@ struct PlaylistDetailView: View {
     /// 屏幕上还有缓存内容，不该因为后台校准失败弹错或清空。
     private func revalidatePlaylistTracks(token: UUID) async {
         do {
+            let cacheGeneration = await provider.responseCacheGeneration
             let fresh = try await provider.fetchPlaylistDetail(id: playlistID, forceRefresh: true)
             guard loadToken == token, !Task.isCancelled else { return }
-            // 总数与首屏都缺席时无法判断这次响应是否完整（上游偶发异常），
-            // 保留缓存不替换：宁可持续显示旧清单，也不要清成空页。
-            guard fresh.totalTrackCount > 0 || !fresh.tracks.isEmpty else { return }
+            // `hasTrackManifest` 才能真正区分「服务端确认已清空」与「上游偶发
+            // 缺字段」。前者必须替换成空表，后者保留缓存等待下一次校准。
+            guard PlaylistRevalidationPolicy.shouldReplaceCache(with: fresh) else {
+                if playAllPending {
+                    playAllPending = false
+                    playAllError = "响应缺少曲目清单，已保留当前列表，请重试"
+                }
+                return
+            }
             var accumulated = fresh.tracks
             var seenIDs = Set(accumulated.map(\.id))
             if fresh.totalTrackCount > accumulated.count {
@@ -277,12 +347,19 @@ struct PlaylistDetailView: View {
             // 回写缓存并刷新时间戳：小歌单（详情已含全部曲目、没有分页可拉）
             // 的分支不会经过 streamPlaylistTracks 的自动落缓存，
             // 不补这一笔的话它每次进入都会重新校准。
-            await provider.storePlaylistTracks(accumulated, for: playlistID)
+            await provider.storePlaylistTracks(
+                accumulated, for: playlistID, expectedGeneration: cacheGeneration
+            )
             var updated = fresh
             updated.tracks = accumulated
             detail = updated
+            finishPendingPlayAll(accumulated)
         } catch {
             guard loadToken == token else { return }
+            if playAllPending {
+                playAllPending = false
+                playAllError = "刷新曲目失败，已保留当前列表，请重试"
+            }
             CTLog.general.error("歌单曲目校准失败: \(CTLog.sanitize(error.localizedDescription))")
         }
     }

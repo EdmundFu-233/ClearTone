@@ -19,8 +19,7 @@ final class MobileLoginSession: ObservableObject {
 
     init(provider: any MobileLoginProvider = NeteaseProvider.shared,
          saveCredentials: @escaping (String, String) throws -> Void = { cookie, userID in
-             try KeychainStore.shared.save(cookie, for: .neteaseCookie)
-             try KeychainStore.shared.save(userID, for: .neteaseUserID)
+             try KeychainStore.shared.saveNeteaseCredentials(cookie: cookie, userID: userID)
          }) {
         self.provider = provider
         self.saveCredentials = saveCredentials

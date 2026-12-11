@@ -49,6 +49,7 @@ Playlist playlist(QString id, bool subscribed = false)
     item.id = id;
     item.name = QStringLiteral("歌单 %1").arg(id);
     item.isSubscribed = subscribed;
+    item.creatorID = subscribed ? QStringLiteral("other-user") : QStringLiteral("user-a");
     return item;
 }
 

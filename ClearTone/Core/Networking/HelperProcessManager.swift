@@ -134,16 +134,18 @@ public final class HelperProcessManager: ObservableObject {
             throw MusicError.helperProcessUnavailable
         }
 
-        // 4. 等待健康检查通过
+        // 4. 等待健康检查通过。Node 在监听前会刷新匿名 token 与 xeapi 公钥，
+        // 弱网下三次重试可能明显超过旧 15 秒；这里区分“进程已起但远端初始化
+        // 尚未完成”的超时，业务请求仍得到可重试的 helperProcessTimeout。
         do {
-            try await waitForHealthy(timeout: 15)
+            try await waitForHealthy(timeout: 45)
             state = .running(port: port)
             CTLog.helper.info("辅助进程启动成功，端口 \(self.port)")
             startHealthMonitoring()
         } catch {
             stop()
-            state = .failed("健康检查超时")
-            lastError = "本地服务启动超时，请重试"
+            state = .failed("本地服务初始化超时")
+            lastError = "本地服务仍在初始化（匿名凭据/加密公钥），请稍后重试"
             throw MusicError.helperProcessTimeout
         }
     }

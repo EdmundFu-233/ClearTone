@@ -1067,9 +1067,11 @@ void MainWindow::toggleCurrentLike(bool requireWritePermission)
     if (!song) return;
     if (requireWritePermission && !app.canPerformWrite()) return;
     Task<bool> task = app.toggleLike(*song);
-    task.onComplete([this] {
-        m_bar.notifyLike();
-        updateBarSong();
+    const QPointer<MainWindow> self(this);
+    task.onComplete([self] {
+        if (!self) return;
+        self->m_bar.notifyLike();
+        self->updateBarSong();
     });
     ct::detach(std::move(task));
 }

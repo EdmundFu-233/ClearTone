@@ -20,12 +20,14 @@ final class KeychainStoreTests: XCTestCase {
         private(set) var deletes = 0
         /// 置为 true 后 save 抛错，用来验证「目标写失败不能删源」
         var failSaves = false
+        /// 只让某一个 key 写失败，覆盖成对凭据第二步失败后的回滚。
+        var failingSaveKey: KeychainStore.Key?
         /// 置为 true 后 delete 抛错，用来验证「主动后端失败必须抛出去」
         var failDeletes = false
 
         func save(_ value: String, for key: KeychainStore.Key) throws {
             lock.lock(); defer { lock.unlock() }
-            if failSaves { throw MusicError.unknown("桩保存失败") }
+            if failSaves || failingSaveKey == key { throw MusicError.unknown("桩保存失败") }
             saves += 1
             values[key] = value
         }
@@ -68,6 +70,30 @@ final class KeychainStoreTests: XCTestCase {
         keychain: MemoryBackend = MemoryBackend()
     ) -> (KeychainStore, MemoryBackend, MemoryBackend) {
         (KeychainStore(plaintextBackend: plaintext, keychainBackend: keychain), plaintext, keychain)
+    }
+
+    // MARK: - 登录凭据成对提交
+
+    func testCredentialPairRollsBackUserIDWhenCookieWriteFails() throws {
+        let (store, plaintext, _) = makeStore()
+        try store.saveNeteaseCredentials(cookie: "old-cookie", userID: "old-user")
+        plaintext.failingSaveKey = .neteaseCookie
+
+        XCTAssertThrowsError(try store.saveNeteaseCredentials(cookie: "new-cookie", userID: "new-user"))
+        XCTAssertEqual(try store.load(for: .neteaseCookie), "old-cookie")
+        XCTAssertEqual(try store.load(for: .neteaseUserID), "old-user")
+        XCTAssertEqual(try plaintext.load(for: .neteaseCookie), "old-cookie")
+        XCTAssertEqual(try plaintext.load(for: .neteaseUserID), "old-user")
+    }
+
+    func testFailedFirstCredentialPairDoesNotLeaveAUsableLogin() throws {
+        let (store, plaintext, _) = makeStore()
+        plaintext.failingSaveKey = .neteaseCookie
+
+        XCTAssertThrowsError(try store.saveNeteaseCredentials(cookie: "new-cookie", userID: "new-user"))
+        XCTAssertNil(try store.load(for: .neteaseCookie))
+        XCTAssertNil(try store.load(for: .neteaseUserID))
+        XCTAssertNil(try plaintext.load(for: .neteaseUserID))
     }
 
     // MARK: - 双后端删除

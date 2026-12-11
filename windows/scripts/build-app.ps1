@@ -9,6 +9,8 @@
 .PARAMETER VlcRoot
   可选：libVLC SDK 根目录（含 include\ 与 lib\）。留空则使用 Qt Multimedia
   音频后端（Windows Media Foundation 解码）。
+.PARAMETER BuildParallel
+  CMake 并行构建数。0 使用生成器默认值；GitHub Actions 固定为 3。
 .EXAMPLE
    powershell -ExecutionPolicy Bypass -File scripts\build-app.ps1 -Arch x64 -QtRoot C:\Qt\6.12.0\mingw_64
 #>
@@ -19,6 +21,9 @@ param(
     [string]$QtHostPath = '',
     [string]$VlcRoot = '',
     [string]$Generator = '',
+    # CI 显式限定并行度，避免托管 runner 上 Ninja/MSBuild 同时占满 CPU/内存。
+    # 0 保持 CMake 默认（本地开发不改变原行为）。
+    [ValidateRange(0, 64)][int]$BuildParallel = 0,
     [ValidateSet('Debug', 'Release')][string]$BuildType = 'Release'
 )
 
@@ -184,8 +189,12 @@ function Build-One {
     & cmake @configureArgs
     if ($LASTEXITCODE -ne 0) { throw "CMake 配置失败：$TargetArch" }
 
-    Write-Host "=== [$TargetArch] 3/5 构建 ==="
-    & cmake --build $buildDir --config $BuildType -j
+    Write-Host "=== [$TargetArch] 3/5 构建（并行度：$(if ($BuildParallel -gt 0) { $BuildParallel } else { 'CMake 默认' })） ==="
+    if ($BuildParallel -gt 0) {
+        & cmake --build $buildDir --config $BuildType -j $BuildParallel
+    } else {
+        & cmake --build $buildDir --config $BuildType -j
+    }
     if ($LASTEXITCODE -ne 0) { throw "Qt 客户端构建失败：$TargetArch" }
 
     Write-Host "=== [$TargetArch] 4/5 windeployqt 与辅助进程 ==="

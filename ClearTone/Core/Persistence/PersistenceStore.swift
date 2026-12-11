@@ -413,8 +413,9 @@ public final class PersistenceStore: Sendable {
     }
 
     public func loadRecentSongs() -> [Song] {
-        (loadSetting(forKey: "recentSongs", as: [Song].self) ?? [])
+        let songs = (loadSetting(forKey: "recentSongs", as: [Song].self) ?? [])
             .filter { Self.isNotLegacyDemoSong($0) }
+        return ManagedLocalFileResolver.resolve(songs)
     }
 }
 

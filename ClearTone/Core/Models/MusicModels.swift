@@ -123,14 +123,51 @@ public struct Playlist: Identifiable, Hashable, Codable, Sendable {
     public var coverURL: URL?
     public var trackCount: Int
     public var creatorName: String?
+    /// 上游 `creator.userId`。权限只看这个 ID；昵称、订阅人数和是否出现在
+    /// 某个列表都不能证明管理权。旧缓存缺字段时为 nil，调用方必须 fail closed。
+    public var creatorID: String?
     public var descriptionText: String?
     public var isSubscribed: Bool
+    /// 旧缓存没有 `subscribed` 键时不能把默认 false 猜成「明确未收藏」。
+    public var subscriptionStateKnown: Bool
+    /// 网易云 `specialType == 5` 是「我喜欢的音乐」。它可以播放与加删喜欢，
+    /// 但不是普通自建歌单，不能重命名、删除或退订。
+    public var specialType: Int?
     public var source: SongSource
 
+    public var isLikedPlaylist: Bool { specialType == 5 }
+
     public init(id: String, name: String, coverURL: URL? = nil, trackCount: Int = 0,
-                creatorName: String? = nil, descriptionText: String? = nil, isSubscribed: Bool = false, source: SongSource) {
+                creatorName: String? = nil, creatorID: String? = nil,
+                descriptionText: String? = nil, isSubscribed: Bool = false,
+                subscriptionStateKnown: Bool = false, specialType: Int? = nil, source: SongSource) {
         self.id = id; self.name = name; self.coverURL = coverURL; self.trackCount = trackCount
-        self.creatorName = creatorName; self.descriptionText = descriptionText; self.isSubscribed = isSubscribed; self.source = source
+        self.creatorName = creatorName; self.creatorID = creatorID
+        self.descriptionText = descriptionText; self.isSubscribed = isSubscribed
+        self.subscriptionStateKnown = subscriptionStateKnown
+        self.specialType = specialType; self.source = source
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, name, coverURL, trackCount, creatorName, creatorID, descriptionText
+        case isSubscribed, subscriptionStateKnown, specialType, source
+    }
+
+    /// 新增的非可选订阅元数据必须 decodeIfPresent；否则旧歌单缓存会整份
+    /// `keyNotFound`，用户升级后侧栏和磁盘缓存全部消失。
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        name = try c.decode(String.self, forKey: .name)
+        coverURL = try c.decodeIfPresent(URL.self, forKey: .coverURL)
+        trackCount = try c.decodeIfPresent(Int.self, forKey: .trackCount) ?? 0
+        creatorName = try c.decodeIfPresent(String.self, forKey: .creatorName)
+        creatorID = try c.decodeIfPresent(String.self, forKey: .creatorID)
+        descriptionText = try c.decodeIfPresent(String.self, forKey: .descriptionText)
+        isSubscribed = try c.decodeIfPresent(Bool.self, forKey: .isSubscribed) ?? false
+        subscriptionStateKnown = try c.decodeIfPresent(Bool.self, forKey: .subscriptionStateKnown) ?? false
+        specialType = try c.decodeIfPresent(Int.self, forKey: .specialType)
+        source = try c.decode(SongSource.self, forKey: .source)
     }
 }
 

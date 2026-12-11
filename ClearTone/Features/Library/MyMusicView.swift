@@ -64,7 +64,10 @@ struct MyMusicView: View {
             }
         }
         .background(CTColors.background(for: colorScheme))
-        .task(id: appState.dataContextKey) { await load() }
+        .task(id: appState.dataContextKey) {
+            library.activateContext(appState.dataContextKey, isLoggedIn: appState.isLoggedIn)
+            await load()
+        }
         .sheet(isPresented: $showCreatePlaylist) {
             PlaylistNameSheet(mode: .create) { name in
                 await appState.createPlaylist(name: name, isPrivate: false) != nil
@@ -95,14 +98,19 @@ struct MyMusicView: View {
 
     @ViewBuilder
     private var sectionBody: some View {
-        switch tab {
-        case .songs: songsSection
-        case .playlists: playlistsSection
-        case .albums, .artists, .radios:
-            LibrarySectionView(
-                section: tab == .albums ? .albums : (tab == .artists ? .artists : .radios),
-                store: library
-            )
+        if library.contextKey != appState.dataContextKey {
+            ProgressView("正在切换账号…")
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else {
+            switch tab {
+            case .songs: songsSection
+            case .playlists: playlistsSection
+            case .albums, .artists, .radios:
+                LibrarySectionView(
+                    section: tab == .albums ? .albums : (tab == .artists ? .artists : .radios),
+                    store: library
+                )
+            }
         }
     }
 
@@ -139,18 +147,21 @@ struct MyMusicView: View {
                     LikedPlaylistCard(count: appState.likedSongs.count) {
                         appState.switchToTopLevel(.liked)
                     }
-                    ForEach(appState.userPlaylists) { playlist in
+                    ForEach(appState.userPlaylists.filter { !$0.isLikedPlaylist }) { playlist in
+                        let capabilities = appState.playlistCapabilities(for: playlist)
                         PlaylistCardView(playlist: playlist) {
                             appState.openPlaylist(playlist.id)
                         }
                         .overlay(alignment: .topTrailing) {
                             PlaylistActionsMenu(
                                 playlist: playlist,
-                                isOwned: true,
-                                isSubscribed: true,
-                                onSubscribe: { _ in },
-                                onRename: { renameTarget = playlist },
-                                onDelete: { deleteTarget = playlist }
+                                isOwned: capabilities.canManage,
+                                isSubscribed: playlist.isSubscribed,
+                                onSubscribe: { subscribe in
+                                    _ = await appState.setPlaylistSubscription(playlist, subscribe: subscribe)
+                                },
+                                onRename: capabilities.canManage ? { renameTarget = playlist } : nil,
+                                onDelete: capabilities.canManage ? { deleteTarget = playlist } : nil
                             )
                             .padding(CTSpacing.sm)
                         }

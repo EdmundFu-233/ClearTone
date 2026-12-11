@@ -125,7 +125,9 @@ AppState::AppState(IMusicProvider* provider, IMusicSocialProvider* social)
     , m_social(social != nullptr ? social : &NeteaseSocialProvider::shared())
     , m_sessionOwner(&NeteaseProvider::shared())
 {
-    m_sessionOwner->sessionExpired = [this] { handleSessionExpired(); };
+    m_sessionOwner->sessionExpired = [this](const SessionIdentity& identity) {
+        handleSessionExpired(identity);
+    };
     PlayerController::shared().setProvider(m_provider);
 }
 
@@ -281,9 +283,13 @@ QString AppState::dataContextKey() const
         .arg(m_accountGeneration);
 }
 
-void AppState::handleSessionExpired()
+void AppState::handleSessionExpired(const SessionIdentity& identity)
 {
     if (!m_isLoggedIn && !m_account) return;
+    // 通知可能跨越挂起点才投递。除了 Provider 代次，还要同时核对当前账号
+    // 与 cookie 指纹，避免 A 的迟到通知把已登录的 B 退出。
+    if (!m_account || identity.accountID.isEmpty() || identity.accountID != m_account->userID) return;
+    if (!m_sessionOwner->isCurrentSessionIdentity(identity)) return;
     CTLog::security().warn(QStringLiteral("登录状态已失效，请重新登录"));
     clearSession(false);
     setNeedsReLogin(true);
@@ -431,13 +437,32 @@ void AppState::persistUserPlaylists()
     if (claimLibraryCache()) PersistenceStore::shared().saveCachedUserPlaylists(m_userPlaylists);
 }
 
-Task<std::optional<Playlist>> AppState::createPlaylist(const QString& name, bool isPrivate)
+bool AppState::canManagePlaylist(const Playlist& playlist) const
+{
+    if (!canPerformWrite() || playlist.source != SongSource::Netease) return false;
+    if (playlist.specialType && *playlist.specialType == 5) return false;
+    return m_account.has_value() && !m_account->userID.isEmpty()
+        && playlist.creatorID.has_value() && *playlist.creatorID == m_account->userID;
+}
+
+QList<Playlist> AppState::writableUserPlaylists() const
+{
+    QList<Playlist> result;
+    for (const Playlist& playlist : m_userPlaylists) {
+        if (canManagePlaylist(playlist)) result.append(playlist);
+    }
+    return result;
+}
+
+Task<std::optional<Playlist>> AppState::createPlaylist(QString name, bool isPrivate)
 {
     if (!canPerformWrite()) co_return std::nullopt;
     const int generation = m_accountGeneration;
     try {
-        const Playlist created = co_await m_social->createPlaylist(name, isPrivate, CancellationToken::none());
+        Playlist created = co_await m_social->createPlaylist(name, isPrivate, CancellationToken::none());
         if (generation != m_accountGeneration) co_return std::nullopt;
+        // 创建动作本身证明归属；上游偶尔不回 creator.userId。
+        if (!created.creatorID && m_account) created.creatorID = m_account->userID;
         m_userPlaylists.prepend(created);
         notifyChanged();
         persistUserPlaylists();
@@ -451,9 +476,9 @@ Task<std::optional<Playlist>> AppState::createPlaylist(const QString& name, bool
     }
 }
 
-Task<bool> AppState::deletePlaylist(const Playlist& playlist)
+Task<bool> AppState::deletePlaylist(Playlist playlist)
 {
-    if (!canPerformWrite()) co_return false;
+    if (!canManagePlaylist(playlist)) co_return false;
     const int generation = m_accountGeneration;
     try {
         co_await m_social->deletePlaylist(playlist.id, CancellationToken::none());
@@ -476,9 +501,9 @@ Task<bool> AppState::deletePlaylist(const Playlist& playlist)
     }
 }
 
-Task<bool> AppState::renamePlaylist(const Playlist& playlist, const QString& name)
+Task<bool> AppState::renamePlaylist(Playlist playlist, QString name)
 {
-    if (!canPerformWrite()) co_return false;
+    if (!canManagePlaylist(playlist)) co_return false;
     const int generation = m_accountGeneration;
     try {
         co_await m_social->updatePlaylistName(playlist.id, name, CancellationToken::none());
@@ -501,9 +526,9 @@ Task<bool> AppState::renamePlaylist(const Playlist& playlist, const QString& nam
     }
 }
 
-Task<bool> AppState::modifyPlaylist(const Playlist& playlist, const QStringList& songIDs, bool add)
+Task<bool> AppState::modifyPlaylist(Playlist playlist, QStringList songIDs, bool add)
 {
-    if (!canPerformWrite() || songIDs.isEmpty()) co_return false;
+    if (!canManagePlaylist(playlist) || songIDs.isEmpty()) co_return false;
     const int generation = m_accountGeneration;
     try {
         if (add) {
@@ -517,16 +542,55 @@ Task<bool> AppState::modifyPlaylist(const Playlist& playlist, const QStringList&
             if (item.id == playlist.id) {
                 item.trackCount = qMax(0, item.trackCount + (add ? songIDs.size() : -songIDs.size()));
                 notifyChanged();
-                persistUserPlaylists();
                 break;
             }
         }
+        // 即使目标不在当前列表，也推进写版本，防止此前在途的整表读取覆盖它。
+        persistUserPlaylists();
         co_return true;
     } catch (const MusicException& error) {
         if (generation != m_accountGeneration) co_return false;
         CTLog::general().error(QStringLiteral("%1歌曲失败: %2")
                                    .arg(add ? QStringLiteral("添加") : QStringLiteral("移除"),
                                        CTLog::sanitize(error.message())));
+        m_lastWriteError = error.userFacingMessage();
+        notifyChanged();
+        co_return false;
+    }
+}
+
+Task<bool> AppState::setPlaylistSubscription(Playlist playlist, bool subscribe)
+{
+    if (!canPerformWrite() || playlist.source != SongSource::Netease) co_return false;
+    if (playlist.specialType && *playlist.specialType == 5) co_return false;
+    if (canManagePlaylist(playlist)) co_return false;
+    const int generation = m_accountGeneration;
+    try {
+        co_await m_social->subscribePlaylist(playlist.id, subscribe, CancellationToken::none());
+        if (generation != m_accountGeneration) co_return true;
+        if (subscribe) {
+            bool updated = false;
+            for (Playlist& item : m_userPlaylists) {
+                if (item.id == playlist.id) {
+                    item.isSubscribed = true;
+                    updated = true;
+                    break;
+                }
+            }
+            if (!updated) {
+                playlist.isSubscribed = true;
+                m_userPlaylists.append(playlist);
+            }
+        } else {
+            for (int i = m_userPlaylists.size() - 1; i >= 0; --i) {
+                if (m_userPlaylists[i].id == playlist.id) m_userPlaylists.removeAt(i);
+            }
+        }
+        persistUserPlaylists();
+        notifyChanged();
+        co_return true;
+    } catch (const MusicException& error) {
+        if (generation != m_accountGeneration) co_return false;
         m_lastWriteError = error.userFacingMessage();
         notifyChanged();
         co_return false;
@@ -611,7 +675,7 @@ Task<void> AppState::loadUserPlaylists()
     }
 }
 
-Task<bool> AppState::toggleLike(const Song& song)
+Task<bool> AppState::toggleLike(Song song)
 {
     if (song.source != SongSource::Netease || !canPerformWrite()) co_return false;
     if (isLikeWriteCoolingDown()) co_return m_likedIDs.contains(song.id);

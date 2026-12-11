@@ -121,10 +121,12 @@ final class CoverLoader {
         if let raw = await downloadOnce(session: session, from: url) {
             return await decode(raw, pixels: pixels)
         }
+        guard !Task.isCancelled else { return nil }
         guard let host = url.host, host.hasSuffix("music.126.net") else { return nil }
         var components = URLComponents(url: url, resolvingAgainstBaseURL: false)
         let currentHost = host.split(separator: ".").first.map(String.init)
         for candidateHost in mirrorHosts where candidateHost != currentHost {
+            if Task.isCancelled { return nil }
             components?.host = "\(candidateHost).music.126.net"
             guard let candidate = components?.url else { continue }
             if let raw = await downloadOnce(session: session, from: candidate) {
@@ -135,10 +137,7 @@ final class CoverLoader {
     }
 
     private static func downloadOnce(session: URLSession, from url: URL) async -> Data? {
-        guard let (data, response) = try? await session.data(from: url),
-              (response as? HTTPURLResponse)?.statusCode == 200,
-              data.count < 15 * 1024 * 1024 else { return nil }
-        return data
+        try? await BoundedDownload.data(session: session, from: url, limit: 15 * 1024 * 1024)
     }
 
     /// ImageIO 在后台下采样，避免列表滚动时在主线程解码原图

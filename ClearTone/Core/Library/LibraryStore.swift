@@ -1,16 +1,23 @@
 import Foundation
 import Combine
 
+protocol LibrarySubscriptionProvider: Sendable {
+    func fetchSubscribedAlbums(limit: Int) async throws -> [Album]
+    func fetchSubscribedArtists(limit: Int) async throws -> [Artist]
+    func fetchSubscribedRadios(limit: Int) async throws -> [RadioStation]
+    func fetchUserCounts() async throws -> [String: Int]
+    func subscribePlaylist(id: String, subscribe: Bool) async throws
+    func subscribeAlbum(id: String, subscribe: Bool) async throws
+    func subscribeArtist(id: String, subscribe: Bool) async throws
+    func subscribeRadio(id: String, subscribe: Bool) async throws
+}
+extension NeteaseProvider: LibrarySubscriptionProvider {}
+
 /// 「我的音乐」的资料库数据：收藏的专辑 / 歌手 / 电台 + 收藏数量汇总。
-///
-/// 单独成 store 而不是塞进 `AppState`：
-/// `AppState` 已经持有登录态、队列、收藏歌曲这些**全局**状态，
-/// 资料库是「某一页的数据」，跟着页面创建销毁更合适。
+/// 放在 Core 是为了让换号、迟到响应与取消收藏的提交顺序都可以离线测试。
 @MainActor
 final class LibraryStore: ObservableObject {
-
-    // MARK: - 输出
-
+    @Published private(set) var contextKey: String?
     @Published private(set) var albums: [Album] = []
     @Published private(set) var artists: [Artist] = []
     @Published private(set) var radios: [RadioStation] = []
@@ -18,7 +25,6 @@ final class LibraryStore: ObservableObject {
 
     @Published private(set) var isLoading = false
     @Published private(set) var errorMessage: String?
-    /// 各分区独立成败：歌手列表挂了不该让专辑列表也消失
     @Published private(set) var failedSections: Set<Section> = []
 
     enum Section: String, CaseIterable, Identifiable, Hashable {
@@ -40,12 +46,32 @@ final class LibraryStore: ObservableObject {
         }
     }
 
-    private let provider = NeteaseProvider.shared
+    private let provider: any LibrarySubscriptionProvider
     private var loadToken = UUID()
+    private var mutationGeneration = 0
+
+    init(provider: any LibrarySubscriptionProvider = NeteaseProvider.shared) {
+        self.provider = provider
+    }
+
+    func activateContext(_ key: String, isLoggedIn: Bool) {
+        guard contextKey != key else { return }
+        contextKey = key
+        loadToken = UUID()
+        mutationGeneration &+= 1
+        albums = []
+        artists = []
+        radios = []
+        counts = [:]
+        isLoading = isLoggedIn
+        errorMessage = nil
+        failedSections = []
+    }
 
     // MARK: - 加载
 
     func load(isLoggedIn: Bool) async {
+        let context = contextKey
         let token = UUID()
         loadToken = token
         errorMessage = nil
@@ -58,72 +84,69 @@ final class LibraryStore: ObservableObject {
         }
 
         isLoading = albums.isEmpty && artists.isEmpty && radios.isEmpty
-
-        // 四个请求并发；单个失败只标记该分区，不影响其他分区
-        async let a: Void = loadAlbums(token: token)
-        async let b: Void = loadArtists(token: token)
-        async let c: Void = loadRadios(token: token)
-        async let d: Void = loadCounts(token: token)
+        async let a: Void = loadAlbums(context: context, token: token)
+        async let b: Void = loadArtists(context: context, token: token)
+        async let c: Void = loadRadios(context: context, token: token)
+        async let d: Void = loadCounts(context: context, token: token)
         _ = await (a, b, c, d)
 
-        guard loadToken == token, !Task.isCancelled else { return }
+        guard contextKey == context, loadToken == token, !Task.isCancelled else { return }
         isLoading = false
     }
 
-    private func loadAlbums(token: UUID) async {
+    private func loadAlbums(context: String?, token: UUID) async {
         do {
             let loaded = try await provider.fetchSubscribedAlbums(limit: 60)
-            guard loadToken == token, !Task.isCancelled else { return }
+            guard contextKey == context, loadToken == token, !Task.isCancelled else { return }
             albums = loaded
         } catch {
-            guard loadToken == token else { return }
+            guard contextKey == context, loadToken == token else { return }
             CTLog.general.error("加载收藏专辑失败: \(CTLog.sanitize(error.localizedDescription))")
             failedSections.insert(.albums)
         }
     }
 
-    private func loadArtists(token: UUID) async {
+    private func loadArtists(context: String?, token: UUID) async {
         do {
             let loaded = try await provider.fetchSubscribedArtists(limit: 60)
-            guard loadToken == token, !Task.isCancelled else { return }
+            guard contextKey == context, loadToken == token, !Task.isCancelled else { return }
             artists = loaded
         } catch {
-            guard loadToken == token else { return }
+            guard contextKey == context, loadToken == token else { return }
             CTLog.general.error("加载关注歌手失败: \(CTLog.sanitize(error.localizedDescription))")
             failedSections.insert(.artists)
         }
     }
 
-    private func loadRadios(token: UUID) async {
+    private func loadRadios(context: String?, token: UUID) async {
         do {
             let loaded = try await provider.fetchSubscribedRadios(limit: 60)
-            guard loadToken == token, !Task.isCancelled else { return }
+            guard contextKey == context, loadToken == token, !Task.isCancelled else { return }
             radios = loaded
         } catch {
-            guard loadToken == token else { return }
+            guard contextKey == context, loadToken == token else { return }
             CTLog.general.error("加载收藏电台失败: \(CTLog.sanitize(error.localizedDescription))")
             failedSections.insert(.radios)
         }
     }
 
-    private func loadCounts(token: UUID) async {
+    private func loadCounts(context: String?, token: UUID) async {
         do {
             let loaded = try await provider.fetchUserCounts()
-            guard loadToken == token, !Task.isCancelled else { return }
+            guard contextKey == context, loadToken == token, !Task.isCancelled else { return }
             counts = loaded
         } catch {
-            // 数量汇总是锦上添花，失败不提示
-            guard loadToken == token else { return }
+            guard contextKey == context, loadToken == token else { return }
             CTLog.general.error("加载收藏统计失败: \(CTLog.sanitize(error.localizedDescription))")
         }
     }
 
     // MARK: - 取消收藏
 
-    /// 取消收藏专辑/歌手/电台，并同步本地列表。
-    /// 乐观更新 + 失败回滚。
     @discardableResult
     func unsubscribe(_ target: SubscribeTarget, name: String) async -> Bool {
+        let context = contextKey
+        let mutation = mutationGeneration
         do {
             switch target {
             case .playlist(let id): try await provider.subscribePlaylist(id: id, subscribe: false)
@@ -131,21 +154,21 @@ final class LibraryStore: ObservableObject {
             case .artist(let id): try await provider.subscribeArtist(id: id, subscribe: false)
             case .radio(let id): try await provider.subscribeRadio(id: id, subscribe: false)
             }
-            // 本地立刻移除，避免「取消成功但列表还在」
+            // 账号切换后，旧账号的成功写请求只能结束在服务端，不能改新账号内存。
+            guard contextKey == context, mutationGeneration == mutation else { return false }
             switch target {
             case .album: albums.removeAll { $0.id == target.id }
             case .artist: artists.removeAll { $0.id == target.id }
             case .radio: radios.removeAll { $0.id == target.id }
-            case .playlist: break  // 由 AppState.userPlaylists 管
+            case .playlist: break
             }
-            // 计数字典的键是「收藏歌单 / 关注歌手 / 收藏电台」（见 fetchUserCounts），
-            // 不是 displayName（「歌单 / 歌手 / 电台」）—— 原先永远匹配不上。
             if let key = target.countKey, let value = counts[key], value > 0 {
                 counts[key] = value - 1
             }
             CTLog.general.info("已取消收藏\(target.displayName)：\(name)")
             return true
         } catch {
+            guard contextKey == context, mutationGeneration == mutation else { return false }
             CTLog.general.error("取消收藏失败: \(CTLog.sanitize(error.localizedDescription))")
             errorMessage = "取消收藏失败：\(error.ctUserMessage)"
             return false

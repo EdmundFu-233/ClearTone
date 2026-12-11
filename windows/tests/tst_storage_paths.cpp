@@ -6,6 +6,7 @@
 #include <QCoreApplication>
 #include <QDir>
 #include <QFile>
+#include <QFileInfo>
 #include <QProcess>
 #include <QProcessEnvironment>
 #include <QTemporaryDir>
@@ -65,8 +66,11 @@ private slots:
         auto environment = QProcessEnvironment::systemEnvironment();
         environment.remove(QStringLiteral("CLEARTONE_TEST_STORAGE_DIR"));
         environment.insert(QStringLiteral("CLEARTONE_STORAGE_DIR"), QStringLiteral("custom-data"));
+        // macOS /var is a symlink to /private/var; StoragePaths canonicalizes
+        // before handing paths to the helper. Compare in the same canonical form.
+        const QString canonicalWorking = QFileInfo(working.path()).canonicalFilePath();
         QCOMPARE(QString::fromUtf8(probe(environment, working.path())),
-            QDir(working.path()).filePath(QStringLiteral("custom-data")));
+            QDir(canonicalWorking).filePath(QStringLiteral("custom-data")));
     }
 };
 

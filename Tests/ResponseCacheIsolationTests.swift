@@ -55,6 +55,41 @@ final class ResponseCacheIsolationTests: XCTestCase {
         XCTAssertEqual(b, ordered)
     }
 
+    func testClearedPlaylistCacheCannotBeRestoredByOlderPaginationGeneration() async {
+        let provider = NeteaseProvider()
+        let oldGeneration = await provider.responseCacheGeneration
+        let song = Song(id: "old", title: "old", artists: [], source: .netease)
+        await provider.storePlaylistTracks([song], for: "p", expectedGeneration: oldGeneration)
+        await provider.clearCache()
+        await provider.storePlaylistTracks([song], for: "p", expectedGeneration: oldGeneration)
+        let stale = await provider.cachedPlaylistTracks(id: "p")
+        XCTAssertNil(stale, "清缓存后的旧分页不得重新写回整表")
+
+        let current = await provider.responseCacheGeneration
+        await provider.storePlaylistTracks([song], for: "p", expectedGeneration: current)
+        let fresh = await provider.cachedPlaylistTracks(id: "p")
+        XCTAssertEqual(fresh?.songs.map(\.id), ["old"])
+    }
+
+    func testConfirmedEmptyPlaylistDiffersFromMissingManifest() {
+        let playlist = Playlist(id: "p", name: "p", source: .netease)
+        let confirmedEmpty = PlaylistDetail(
+            playlist: playlist, tracks: [], totalTrackCount: 0, hasTrackManifest: true
+        )
+        let missingFields = PlaylistDetail(
+            playlist: playlist, tracks: [], totalTrackCount: 0, hasTrackManifest: false
+        )
+        XCTAssertTrue(PlaylistRevalidationPolicy.shouldReplaceCache(with: confirmedEmpty))
+        XCTAssertFalse(PlaylistRevalidationPolicy.shouldReplaceCache(with: missingFields))
+    }
+
+    func testOnlyPlaybackRefreshAndRealtimeBypassBackendCache() {
+        XCTAssertFalse(NeteaseProvider.shouldBypassHelperCache(isPlaybackURL: false, intent: .normal))
+        XCTAssertTrue(NeteaseProvider.shouldBypassHelperCache(isPlaybackURL: false, intent: .userRefresh))
+        XCTAssertTrue(NeteaseProvider.shouldBypassHelperCache(isPlaybackURL: false, intent: .realtime))
+        XCTAssertTrue(NeteaseProvider.shouldBypassHelperCache(isPlaybackURL: true, intent: .normal))
+    }
+
     func testExpiredResponseIsNotReturned() async {
         let provider = NeteaseProvider()
         let generation = await provider.responseCacheGeneration

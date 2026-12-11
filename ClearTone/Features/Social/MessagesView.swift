@@ -15,6 +15,10 @@ struct MessagesView: View {
 
             if !appState.canPerformWrite {
                 LoginRequiredView(feature: "消息")
+            } else if store.contextKey != appState.dataContextKey {
+                // dataContextKey 已切换但 task 尚未运行时，旧 Store 快照也不能渲染一帧。
+                ProgressView("正在切换账号…")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 Picker("分类", selection: tabBinding) {
                     ForEach(SocialStore.Tab.allCases) { tab in
@@ -36,7 +40,10 @@ struct MessagesView: View {
             }
         }
         .background(CTColors.background(for: colorScheme))
-        .task(id: appState.dataContextKey) { await loadCurrentTab() }
+        .task(id: appState.dataContextKey) {
+            store.activateContext(appState.dataContextKey)
+            await loadCurrentTab()
+        }
         .onChange(of: store.selectedConversation?.id) { _, newValue in
             // 选中项被清空（关闭详情）时不该再拉数据
             if newValue == nil { store.closeConversation() }
@@ -103,7 +110,7 @@ struct MessagesView: View {
             }
             .listStyle(.plain)
             .scrollContentBackground(.hidden)
-            .refreshable { await store.loadNotices() }
+            .refreshable { await store.loadNotices(forceRefresh: true) }
         }
     }
 
@@ -163,7 +170,7 @@ struct MessagesView: View {
             }
             .listStyle(.plain)
             .scrollContentBackground(.hidden)
-            .refreshable { await store.loadConversations() }
+            .refreshable { await store.loadConversations(forceRefresh: true) }
         }
     }
 
@@ -289,7 +296,7 @@ struct MessagesView: View {
             }
             .listStyle(.plain)
             .scrollContentBackground(.hidden)
-            .refreshable { await store.loadMyComments() }
+            .refreshable { await store.loadMyComments(forceRefresh: true) }
         }
     }
 

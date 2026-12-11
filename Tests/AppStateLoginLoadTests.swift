@@ -160,6 +160,21 @@ final class AppStateLoginLoadTests: XCTestCase {
 
     // MARK: - 工具
 
+    override func tearDown() async throws {
+        try? KeychainStore.shared.delete(for: .neteaseCookie)
+        try? KeychainStore.shared.delete(for: .neteaseUserID)
+    }
+
+    private func postExpiry(accountID: String, cookie: String = "MUSIC_U=unit-test") {
+        try? KeychainStore.shared.save(cookie, for: .neteaseCookie)
+        let notice = SessionExpiryGuard.ExpiryNotice(
+            accountID: accountID,
+            cookieFingerprint: NeteaseProvider.sessionFingerprint(cookie: cookie),
+            sessionGeneration: 0
+        )
+        NotificationCenter.default.post(name: .clearToneSessionExpired, object: notice)
+    }
+
     /// `didLogin` 里的加载是 fire-and-forget 的 Task，只能轮询等到它真的跑完。
     private func waitUntil(
         _ label: String,
@@ -238,7 +253,7 @@ final class AppStateLoginLoadTests: XCTestCase {
         state.didLogin(account: account)
         XCTAssertTrue(state.canPerformWrite, "正常登录后必须能写")
 
-        NotificationCenter.default.post(name: .clearToneSessionExpired, object: nil)
+        postExpiry(accountID: "86080189")
         await waitUntil("会话失效生效") { state.needsReLogin }
         XCTAssertFalse(state.isLoggedIn)
         XCTAssertFalse(state.canPerformWrite, "会话失效期间必须禁用写操作")
@@ -251,6 +266,31 @@ final class AppStateLoginLoadTests: XCTestCase {
         )
     }
 
+    func testQueuedExpiryFromPreviousIdentityCannotLogOutNewAccount() async {
+        let state = AppState(provider: RecordingProvider())
+        state.didLogin(account: AccountInfo(userID: "A", nickname: "旧账号"))
+        let oldCookie = "MUSIC_U=old-session"
+        try? KeychainStore.shared.save(oldCookie, for: .neteaseCookie)
+        let oldNotice = SessionExpiryGuard.ExpiryNotice(
+            accountID: "A",
+            cookieFingerprint: NeteaseProvider.sessionFingerprint(cookie: oldCookie),
+            sessionGeneration: 0
+        )
+
+        let newCookie = "MUSIC_U=new-session"
+        try? KeychainStore.shared.save(newCookie, for: .neteaseCookie)
+        state.didLogin(account: AccountInfo(userID: "B", nickname: "新账号"))
+        let context = state.dataContextKey
+        NotificationCenter.default.post(name: .clearToneSessionExpired, object: oldNotice)
+        try? await Task.sleep(for: .milliseconds(50))
+
+        XCTAssertEqual(state.account?.userID, "B")
+        XCTAssertTrue(state.isLoggedIn)
+        XCTAssertTrue(state.canPerformWrite)
+        XCTAssertEqual(state.dataContextKey, context)
+        XCTAssertFalse(state.needsReLogin)
+    }
+
     /// 会话失效 / 退出登录必须丢掉**内存里**的歌单。
     ///
     /// 原先只清磁盘缓存，内存那份留着：A 退出 → B 登录 → B 拉歌单失败时，
@@ -261,7 +301,7 @@ final class AppStateLoginLoadTests: XCTestCase {
         await waitUntil("用户歌单加载") { !state.userPlaylists.isEmpty }
         XCTAssertEqual(state.userPlaylists.map(\.id), ["p1"])
 
-        NotificationCenter.default.post(name: .clearToneSessionExpired, object: nil)
+        postExpiry(accountID: "86080189")
         await waitUntil("会话失效生效") { state.needsReLogin }
         XCTAssertTrue(
             state.userPlaylists.isEmpty,
@@ -475,7 +515,7 @@ final class AppStateLoginLoadTests: XCTestCase {
             !PersistenceStore.shared.loadCachedUserPlaylists(owner: "disk-owner-one").isEmpty
         }
 
-        NotificationCenter.default.post(name: .clearToneSessionExpired, object: nil)
+        postExpiry(accountID: "disk-owner-one")
         await waitUntil("会话失效生效") { stateA.needsReLogin }
         XCTAssertFalse(
             PersistenceStore.shared.loadCachedUserPlaylists(owner: "disk-owner-one").isEmpty,

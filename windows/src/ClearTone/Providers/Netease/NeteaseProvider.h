@@ -22,6 +22,12 @@
 
 namespace ct {
 
+struct SessionIdentity {
+    std::uint64_t providerGeneration = 0;
+    QString accountID;
+    QString cookieFingerprint;
+};
+
 class NeteaseProvider final : public IMusicProvider, public IArtistProfileProvider {
 public:
     static NeteaseProvider& shared();
@@ -36,7 +42,7 @@ public:
     QString identifier() const override;
     QString displayName() const override;
 
-    std::function<void()> sessionExpired;
+    std::function<void(const SessionIdentity&)> sessionExpired;
 
     // MARK: - 凭据
     static std::optional<QString> loadLoginCookie();
@@ -49,6 +55,8 @@ public:
         CancellationToken ct = CancellationToken::none()) override;
     Task<void> logout(CancellationToken ct = CancellationToken::none()) override;
     void resetSessionGuard();
+    SessionIdentity currentSessionIdentity();
+    bool isCurrentSessionIdentity(const SessionIdentity& identity);
     Task<std::optional<AccountInfo>> fetchAccountInfo(
         CancellationToken ct = CancellationToken::none()) override;
     Task<std::optional<AccountInfo>> fetchAccountInfo(const QString& cookie,
@@ -129,6 +137,8 @@ public:
         CancellationToken ct = CancellationToken::none());
 
     static QJsonValue parseJson(const QByteArray& data);
+    static SessionProbeResult classifyAccountProbeResponse(const QByteArray& data);
+    static SessionProbeResult classifyAccountProbeError(const MusicException& error);
 
     // MARK: - 缓存维护
     static QString cacheKey(const QString& path, const QHash<QString, QString>& query,
@@ -171,8 +181,9 @@ private:
     void checkPlaybackCode(int code);
     static QUrl upgradeToHttps(const QUrl& url);
     static bool isAuthRejectionBody(const QByteArray& data);
+    static QString sessionCookieFingerprint(const std::optional<QString>& cookie);
     void noteSessionRejection();
-    Task<void> confirmSessionWithProbe();
+    Task<void> confirmSessionWithProbe(SessionProbeTicket ticket);
     std::optional<QByteArray> tryGetCachedResponse(const QString& key);
     void cacheResponse(const QByteArray& data, const QString& key, int ttlSeconds, int generation);
     void pruneExpiredCacheLocked();

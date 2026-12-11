@@ -547,7 +547,7 @@ private slots:
     }
     void cleanupTestCase()
     {
-        HelperProcessManager::shared().stop();
+        ct::detach(HelperProcessManager::shared().stop());
         m_window.reset();
     }
 };

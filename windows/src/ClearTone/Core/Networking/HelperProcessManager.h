@@ -44,7 +44,7 @@ public:
 
     Task<void> startIfNeeded(CancellationToken ct);
     Task<void> start(CancellationToken ct);
-    void stop();
+    Task<void> stop(CancellationToken ct = CancellationToken::none());
     Task<void> restart(CancellationToken ct);
 
     Result<QUrl> makeURL(const QString& path, const QHash<QString, QString>& query = {}) const;

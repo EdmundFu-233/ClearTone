@@ -255,17 +255,14 @@ final class CoverLoader {
         if let raw = await downloadOnce(session: session, from: url) {
             return await decode(raw, pointSize: pointSize)
         }
+        guard !Task.isCancelled else { return nil }
         // 主 host 不可达：换镜像 host 重试
         return await retryWithMirrorHosts(session: session, from: url, pointSize: pointSize)
     }
 
-    /// 单次下载；只发一个请求（data(from:) 同时返回 body 与 response）
+    /// 单次下载；接收循环达到 15 MiB 就取消，而不是先收完整响应再检查。
     private static func downloadOnce(session: URLSession, from url: URL) async -> Data? {
-        guard let (data, response) = try? await session.data(from: url),
-              let http = response as? HTTPURLResponse,
-              (200...299).contains(http.statusCode),
-              data.count < 15 * 1024 * 1024 else { return nil }
-        return data
+        try? await BoundedDownload.data(session: session, from: url, limit: 15 * 1024 * 1024)
     }
 
     private static func retryWithMirrorHosts(
@@ -284,6 +281,7 @@ final class CoverLoader {
         // 反而永远够不到 4/4 可达的 p1。改成整体排序 + 跳过当前，
         // 无论原始 host 是哪个，下一次尝试都落在最可靠的候选上。
         for candidateHost in mirrorHosts where candidateHost != currentHost {
+            if Task.isCancelled { return nil }
             components?.host = "\(candidateHost).music.126.net"
             guard let candidate = components?.url else { continue }
             if let raw = await downloadOnce(session: session, from: candidate) {

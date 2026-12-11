@@ -54,7 +54,7 @@ struct MenuBarPlayerView: View {
             Button("下一首") { player.next() }
                 .disabled(!player.queue.hasNext)
             Button("上一首") { player.previous() }
-                .disabled(!player.queue.hasPrevious)
+                .disabled(!player.canGoPrevious)
 
             Divider()
 

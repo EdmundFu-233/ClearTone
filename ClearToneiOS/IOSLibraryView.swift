@@ -70,11 +70,21 @@ struct IOSLibraryView: View {
         }
         .navigationTitle("资料库")
         .task(id: appState.dataContextKey) { await appState.loadUserPlaylists() }
-        .refreshable { await appState.loadLikedSongs(force: true); await appState.loadUserPlaylists() }
+        .refreshable { await appState.loadLikedSongs(force: true); await appState.loadUserPlaylists(forceRefresh: true) }
         .fileImporter(isPresented: $importing, allowedContentTypes: [.audio], allowsMultipleSelection: true) { result in
             Task {
-                do { try await local.importFiles(result.get()) }
-                catch { importError = error.ctUserMessage }
+                do {
+                    let urls = try result.get()
+                    let summary = await local.importFiles(urls)
+                    if !summary.failures.isEmpty {
+                        importError = "已导入 \(summary.imported) 首，跳过 \(summary.skipped) 首，失败 \(summary.failures.count) 首。\n"
+                            + summary.failures.joined(separator: "\n")
+                    } else {
+                        importError = nil
+                    }
+                } catch {
+                    importError = error.ctUserMessage
+                }
             }
         }
         .alert("导入失败", isPresented: Binding(get: { importError != nil }, set: { if !$0 { importError = nil } })) { Button("好") { importError = nil } } message: { Text(importError ?? "") }

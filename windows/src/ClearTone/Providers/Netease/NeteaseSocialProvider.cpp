@@ -296,11 +296,8 @@ Task<QList<Playlist>> NeteaseSocialProvider::fetchSubscribedPlaylists(int limit,
     if (!list.isArray()) throw MusicException::invalidResponse();
 
     QList<Playlist> playlists;
-    for (const QJsonValue& dict : list.toArray()) {
-        Playlist playlist = NeteaseProvider::mapPlaylist(dict);
-        playlist.isSubscribed = json::optionalInt(json::prop(dict, "subCount")).value_or(0) > 0;
-        playlists.append(playlist);
-    }
+    // subCount 是订阅人数，不是“我是否收藏”；直接相信 mapPlaylist 读取的 subscribed。
+    for (const QJsonValue& dict : list.toArray()) playlists.append(NeteaseProvider::mapPlaylist(dict));
     co_return playlists;
 }
 

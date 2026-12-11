@@ -14,53 +14,76 @@ final class MobileCollectionSession: ObservableObject {
     @Published private(set) var isLoadingMore = false
     @Published private(set) var hasMore = false
     @Published private(set) var errorMessage: String?
+    @Published private(set) var isPreparingPlayAll = false
+    @Published private(set) var playAllError: String?
     private let provider: any MusicProvider
     private var generation = 0
     private var kind: Kind?
+    private var contextKey = ""
     private var page = 1
     private let pageSize = 100
     private var total = 0
+    private var orderedTrackIDs: [String]?
 
     init(provider: any MusicProvider = NeteaseProvider.shared) { self.provider = provider }
 
-    /// 初次加载。`forceRefresh` 由下拉刷新传入：绕过响应缓存，
-    /// 否则 300 秒内再拉会由缓存直接作答，手势看起来毫无反应。
-    func load(_ kind: Kind, forceRefresh: Bool = false) async {
+    /// 初次加载；同歌单/同账号的 `forceRefresh` 失败时保留已加载内容。
+    func load(
+        _ kind: Kind, forceRefresh: Bool = false, contextKey: String = ""
+    ) async {
+        let sameTarget = self.kind == kind && self.contextKey == contextKey && forceRefresh
         generation += 1
         let token = generation
         self.kind = kind
-        title = "加载中"; descriptionText = nil; coverURL = nil; songs = []; albums = []
-        page = 1; total = 0; hasMore = false; errorMessage = nil; isLoadingMore = false; isLoading = true
+        self.contextKey = contextKey
+        errorMessage = nil
+        playAllError = nil
+        isLoadingMore = false
+        orderedTrackIDs = nil
+
+        if !sameTarget {
+            title = "加载中"; descriptionText = nil; coverURL = nil
+            songs = []; albums = []
+            page = 1; total = 0; hasMore = false
+        }
+        isLoading = songs.isEmpty
         defer { if token == generation { isLoading = false } }
+
         do {
             switch kind {
             case .playlist(let id):
                 let detail = try await provider.fetchPlaylistDetail(id: id, forceRefresh: forceRefresh)
                 guard token == generation, !Task.isCancelled else { return }
-                title = detail.playlist.name; descriptionText = detail.playlist.descriptionText
-                coverURL = detail.playlist.coverURL; total = detail.totalTrackCount
-                // detail 中的 seed 与第 1 页重叠，必须替换而非追加。
                 let first = try await provider.fetchPlaylistTracks(
-                    id: id, page: 1, limit: pageSize, forceRefresh: forceRefresh
+                    id: id, page: 1, limit: pageSize, forceRefresh: forceRefresh,
+                    orderedTrackIDs: detail.orderedTrackIDs
                 )
                 guard token == generation, !Task.isCancelled else { return }
+                title = detail.playlist.name
+                descriptionText = detail.playlist.descriptionText
+                coverURL = detail.playlist.coverURL
+                orderedTrackIDs = detail.orderedTrackIDs
+                total = detail.totalTrackCount > 0 ? detail.totalTrackCount : (detail.orderedTrackIDs?.count ?? 0)
+                // detail 中的 seed 与第 1 页重叠，必须替换而非追加。
                 songs = unique(first)
+                page = 1
                 hasMore = morePages(pageCount: first.count, total: total, page: 1)
             case .album(let id):
                 let detail = try await provider.fetchAlbumDetail(id: id, forceRefresh: forceRefresh)
                 guard token == generation, !Task.isCancelled else { return }
                 title = detail.playlist.name; descriptionText = detail.playlist.descriptionText
-                // 专辑 / 歌手页一次给全，不分页 —— 但同样要过一遍去重，
-                // 否则上游返回重复 id 时 SwiftUI 的 ForEach 会直接崩。
                 coverURL = detail.playlist.coverURL; songs = unique(detail.tracks)
+                albums = []; hasMore = false
             case .artist(let id):
                 let detail = try await provider.fetchArtistDetail(id: id, forceRefresh: forceRefresh)
                 guard token == generation, !Task.isCancelled else { return }
                 title = detail.artist.name; coverURL = detail.artist.avatarURL
                 songs = unique(detail.hotSongs); albums = detail.albums
+                hasMore = false
             }
         } catch {
             guard token == generation, !Task.isCancelled else { return }
+            // 刷新失败保留旧页面；初次加载或切换账号/歌单时仍是空内容 + 错误。
             errorMessage = error.ctUserMessage
             CTLog.general.error("详情页加载失败: \(CTLog.sanitize(error.localizedDescription))")
         }
@@ -73,7 +96,10 @@ final class MobileCollectionSession: ObservableObject {
         isLoadingMore = true; errorMessage = nil
         defer { if token == generation { isLoadingMore = false } }
         do {
-            let next = try await provider.fetchPlaylistTracks(id: id, page: nextPage, limit: pageSize)
+            let next = try await provider.fetchPlaylistTracks(
+                id: id, page: nextPage, limit: pageSize, forceRefresh: false,
+                orderedTrackIDs: orderedTrackIDs
+            )
             guard token == generation, !Task.isCancelled else { return }
             songs = unique(songs + next)
             page = nextPage
@@ -84,17 +110,29 @@ final class MobileCollectionSession: ObservableObject {
         }
     }
 
-    /// 还有没有下一页。两件事按顺序判断：
-    ///
-    /// 1. **不满一页就到底了** —— 最硬的信号，与 `total` 无关；
-    /// 2. 总数已知时按「已翻到的页 × 每页条数」推进。这里刻意用页数而不是
-    ///    去重后的 `songs.count`：上游万一抽风每次都回满一页，
-    ///    `songs.count` 会停在原地（去重吃光了新增），而 `page` 每次都 +1，
-    ///    `page * pageSize < total` 必然收敛 —— 不会转不出去。
-    ///
-    /// 总数未知（`total <= 0`，`trackCount` 与 `trackIds` 都缺席）时退回
-    /// 「满一页就当还有」，宁可多要一次（拿到短页自然停），
-    /// 也不能在这里判死：200 首的歌单会只剩第一页的 100 首。
+    /// 等待完整分页后返回可播放队列。失败时保留已经加载的页与当前页码，
+    /// 再次调用会从同一失败页重试；切歌单/账号/手动换队列由调用方再校验。
+    func preparePlayAll() async -> [Song]? {
+        let token = generation
+        isPreparingPlayAll = true
+        playAllError = nil
+        defer { if token == generation { isPreparingPlayAll = false } }
+        while hasMore {
+            let before = songs.count
+            await loadMore()
+            guard token == generation, !Task.isCancelled else { return nil }
+            if let errorMessage {
+                playAllError = errorMessage
+                return nil
+            }
+            if songs.count == before, hasMore {
+                playAllError = "分页没有取得新曲目，请重试"
+                return nil
+            }
+        }
+        return songs
+    }
+
     private func morePages(pageCount: Int, total: Int, page: Int) -> Bool {
         guard pageCount >= pageSize else { return false }
         guard total > 0 else { return true }
@@ -105,11 +143,13 @@ final class MobileCollectionSession: ObservableObject {
         var seen = Set<String>()
         return songs.filter { seen.insert($0.id).inserted }
     }
+
     func cancel() {
         generation += 1
         isLoading = false
         isLoadingMore = false
-        // 取消导航后不该把上一次的报错留给下一次打开
+        isPreparingPlayAll = false
         errorMessage = nil
+        playAllError = nil
     }
 }

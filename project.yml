@@ -8,7 +8,7 @@ options:
 
 settings:
   base:
-    MARKETING_VERSION: 27.2.2
+    MARKETING_VERSION: 27.2.3
     CURRENT_PROJECT_VERSION: 1
     # iOS App 与 Widget 扩展必须共享同一个前缀（扩展的 bundle ID 必须是
     # `<宿主 bundle ID>.<后缀>`）。deploy-ios.sh 会覆盖这个变量来复用设备上
@@ -24,9 +24,21 @@ targets:
       - path: ClearTone
         excludes:
           - "Resources/HelperRuntime/**"
-      - path: ClearTone/Resources/HelperRuntime
-        buildPhase: resources
-        type: folder
+          # 保留桌面/File Provider 同步产生的用户副本，但绝不编译或拷进 App。
+          # 同步器会在任意目录生成 `Foo 2.swift`，只排除 Resources 不够。
+          - "**/* [0-9]*"
+    # HelperRuntime 的源目录同时是 setup-helper.sh 的工作目录，可能含有
+    # `node 2`、node_modules 冲突副本、测试与文档。不能再整目录 folder reference
+    # 进包；只在 macOS App target 的构建前按允许清单 staging 到最终 Resources。
+    # ClearToneTests 没有这个 phase，因此编测试 target 不会重复复制运行时。
+    preBuildScripts:
+      - name: Stage Helper Runtime
+        basedOnDependencyAnalysis: false
+        script: |
+          set -euo pipefail
+          /usr/bin/python3 "$SRCROOT/scripts/stage_helper_runtime.py" \
+            --source "$SRCROOT/ClearTone/Resources/HelperRuntime" \
+            --destination "$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/HelperRuntime"
     info:
       path: ClearTone/Resources/Info.plist
       properties:
@@ -100,10 +112,17 @@ targets:
     deploymentTarget: "17.0"
     sources:
       - path: ClearToneiOS
+        excludes:
+          # 不同步、不删除用户的 Info 2.plist 等冲突副本，只排除出包。
+          - "**/* [0-9]*"
       - path: ClearTone/Core
-        excludes: ["Networking/HelperProcessManager.swift"]
+        excludes:
+          - "Networking/HelperProcessManager.swift"
+          - "**/* [0-9]*"
       - path: ClearTone/Providers/Netease
+        excludes: ["**/* [0-9]*"]
       - path: ClearTone/Playback
+        excludes: ["**/* [0-9]*"]
       - path: ClearTone/App/AppState.swift
       - path: ClearTone/App/SettingsStore.swift
       - path: ClearTone/Rendering/SpectrumAnalyzer.swift
@@ -166,6 +185,7 @@ targets:
     deploymentTarget: "17.0"
     sources:
       - path: ClearToneiOSWidget
+        excludes: ["**/* [0-9]*"]
       # deep link 定义必须与主 App 共用同一份，避免 scheme / host 两边各写一套。
       - path: ClearTone/Core/DeepLink/ClearToneDeepLink.swift
     info:
@@ -200,9 +220,11 @@ targets:
     deploymentTarget: "14.0"
     sources:
       - path: Tests
+        excludes: ["**/* [0-9]*"]
       - path: ClearTone
         excludes:
           - "Resources/HelperRuntime/**"
+          - "**/* [0-9]*"
           # 以下文件依赖被排除的视图类型，或持有 AppKit 窗口/状态栏项，
           # 单测里既用不到也构造不出来。它们的**纯逻辑**都拆到了
           # Playback/SongTransfer.swift、App/MenuBarVisibilityPolicy.swift

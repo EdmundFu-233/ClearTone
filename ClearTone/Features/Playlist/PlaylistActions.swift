@@ -196,13 +196,13 @@ struct AddToPlaylistSheet: View {
 
                     Divider().padding(.vertical, CTSpacing.xs)
 
-                    if appState.userPlaylists.isEmpty {
-                        Text("还没有创建歌单")
+                    if appState.writableUserPlaylists.isEmpty {
+                        Text("还没有可添加的自建歌单")
                             .font(CTTypography.caption)
                             .foregroundStyle(CTColors.textSecondary(for: colorScheme))
                             .padding(CTSpacing.md)
                     } else {
-                        ForEach(appState.userPlaylists) { playlist in
+                        ForEach(appState.writableUserPlaylists) { playlist in
                             Button {
                                 Task { await add(playlist) }
                             } label: {
@@ -307,7 +307,7 @@ struct PlaylistActionsMenu: View {
 
     var body: some View {
         Menu {
-            if appState.canPerformWrite {
+            if appState.canPerformWrite && !isOwned && !playlist.isLikedPlaylist {
                 Button(isSubscribed ? "取消收藏" : "收藏歌单") {
                     Task { await onSubscribe(!isSubscribed) }
                 }

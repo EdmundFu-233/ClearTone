@@ -81,8 +81,12 @@ struct Playlist {
     std::optional<QString> coverURL;
     int trackCount = 0;
     std::optional<QString> creatorName;
+    // 管理权只看 creator.userId；昵称、列表成员身份与 subCount 都不算。
+    std::optional<QString> creatorID;
     std::optional<QString> descriptionText;
     bool isSubscribed = false;
+    // specialType == 5 是「我喜欢的音乐」，不能按普通歌单改名/删除/退订。
+    std::optional<int> specialType;
     SongSource source = SongSource::Netease;
 
     bool operator==(const Playlist&) const = default;

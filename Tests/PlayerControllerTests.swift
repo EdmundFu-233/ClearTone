@@ -536,6 +536,34 @@ final class PlayerControllerTests: XCTestCase {
         }
     }
 
+    func testPreviousCapabilityIsSharedAtFirstTrackThresholdAndQueueEnd() async throws {
+        _ = Self.storageIsolated
+        await DemoAudioGenerator.ensureFiles()
+        let fileURL = DemoAudioGenerator.directory().appendingPathComponent("tone_440.wav")
+        player.clearQueue()
+        player.setPlayMode(.sequential)
+        player.play(songs: [makeLocalSong(id: "only", fileURL: fileURL)])
+        guard await pollUntil({ self.player.playbackState == .playing(songID: "only") }) else {
+            throw XCTSkip("AVPlayer 未进入播放态")
+        }
+        XCTAssertFalse(player.canGoPrevious, "首曲起点没有上一首，也未超过重播阈值")
+        player.previewSeek(to: 4)
+        XCTAssertTrue(player.canRestartCurrentSong)
+        XCTAssertTrue(player.canGoPrevious, "首曲超过 3 秒时菜单栏与主播放栏都必须可用")
+
+        player.clearQueue()
+        player.play(songs: [makeLocalSong(id: "A", fileURL: fileURL), makeLocalSong(id: "B", fileURL: fileURL)], startAt: 1)
+        guard await pollUntil({ self.player.playbackState == .playing(songID: "B") }) else {
+            throw XCTSkip("AVPlayer 未进入播放态")
+        }
+        player.commitSeek(to: player.duration - 0.2)
+        guard await pollUntil(timeout: 8, { self.player.playbackState == .idle }) else {
+            throw XCTSkip("未能自然播放到结束")
+        }
+        XCTAssertFalse(player.canRestartCurrentSong, "结束态不能把上一首误判为重开已结束 item")
+        XCTAssertTrue(player.canGoPrevious, "结束态仍有真正的前一首可回退")
+    }
+
     /// 顺序播放最后一首自然结束（`.idle`）后，`previous()` 必须切到前一首。
     ///
     /// 结束态下 item 仍挂在 player 上、currentTime 也大于 3 秒，

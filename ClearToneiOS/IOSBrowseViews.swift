@@ -336,7 +336,28 @@ struct IOSCollectionView: View {
                     VStack(alignment: .leading, spacing: 10) {
                         Text(session.title).font(.title3.bold())
                         Text("\(session.songs.count) 首已加载").font(.caption).foregroundStyle(.secondary)
-                        Button("播放全部", systemImage: "play.fill") { player.play(songs: session.songs) }.buttonStyle(.borderedProminent).controlSize(.large).disabled(session.songs.isEmpty)
+                        Button {
+                            let queueSnapshot = player.queue.items.map(\.id)
+                            Task {
+                                guard let complete = await session.preparePlayAll() else { return }
+                                // 补页期间用户已经开始播放别的队列：不得用旧“播放全部”覆盖。
+                                guard player.queue.items.map(\.id) == queueSnapshot else { return }
+                                player.play(songs: complete)
+                            }
+                        } label: {
+                            if session.isPreparingPlayAll {
+                                ProgressView().controlSize(.small)
+                                Text("正在准备全部曲目…")
+                            } else {
+                                Label("播放全部", systemImage: "play.fill")
+                            }
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.large)
+                        .disabled(session.songs.isEmpty || session.isPreparingPlayAll)
+                        if let error = session.playAllError {
+                            Text(error).font(.caption).foregroundStyle(.orange)
+                        }
                     }
                 }.padding(.vertical, 8)
                 if let text = session.descriptionText, !text.isEmpty {
@@ -374,10 +395,16 @@ struct IOSCollectionView: View {
             }
         }
         .navigationTitle(session.title).navigationBarTitleDisplayMode(.inline)
-        .task(id: "\(kind)-\(appState.dataContextKey)-\(refreshID)") { await session.load(kind) }
+        .task(id: "\(kind)-\(appState.dataContextKey)-\(refreshID)") {
+            await session.load(kind, contextKey: appState.dataContextKey)
+        }
         // 下拉刷新必须绕过响应缓存：否则 300 秒内再拉会由缓存直接作答，
         // 手势看起来毫无反应（改歌单在别处被增删的典型场景）。
-        .refreshable { await session.load(kind, forceRefresh: true) }
+        .refreshable {
+            await session.load(
+                kind, forceRefresh: true, contextKey: appState.dataContextKey
+            )
+        }
         .onDisappear { session.cancel() }
     }
 }

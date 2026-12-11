@@ -3,7 +3,9 @@
 #include "Core/Async.h"
 #include "Core/Models/MusicProvider.h"
 
+#include <QList>
 #include <QPointer>
+#include <QUuid>
 #include <QWidget>
 
 #include <memory>
@@ -53,6 +55,7 @@ private:
     void showRemoveDialog(const Song& song);
     void showOwnedTrackMenu(const QPoint& position, int row);
     bool isOwned() const;
+    void finishPendingPlayAll();
 
     QWidget* m_headerHost = nullptr;
     QVBoxLayout* m_headerLayout = nullptr;
@@ -67,6 +70,10 @@ private:
     bool m_isAttached = false;
     bool m_isOwned = false;
     bool m_isSubscribing = false;
+    bool m_isStreaming = false;
+    bool m_playAllPending = false;
+    QList<QUuid> m_playAllQueueSnapshot;
+    std::optional<QString> m_pendingPlaylistID;
     std::optional<bool> m_isSubscribed;
     std::optional<QString> m_errorMessage;
     QString m_lastDataContextKey;

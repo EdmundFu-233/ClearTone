@@ -27,6 +27,14 @@ if ! xcodebuild -project ClearTone.xcodeproj -scheme ClearToneiOS \
   exit 1
 fi
 APP="$DERIVED/Build/Products/${CONFIG}-${SDK}/ClearToneiOS.app"
+# 主 App 与每个 appex 必须分别读取签名里的 entitlement；不能只看主 App，
+# 否则 Widget 误加 App Group / iCloud 会被漏掉。设备与 IPA 允许未签名产物，
+# 模拟器要求 ad-hoc 签名完整。空 entitlement、未签名与不可解析输出分别报告。
+ENTITLEMENT_OPTIONS=()
+if [ "$SDK" = iphonesimulator ]; then
+  ENTITLEMENT_OPTIONS=(--require-signed)
+fi
+python3 scripts/check_ios_entitlements.py "$APP" "${ENTITLEMENT_OPTIONS[@]}"
 if [ "$MODE" = --ipa ]; then
   STAGING="$(mktemp -d "${TMPDIR:-/tmp}/cleartone-ipa-XXXXXX")"
   trap 'rm -rf "$STAGING"' EXIT
@@ -41,7 +49,7 @@ fi
 VERSION=$(awk '$1 == "MARKETING_VERSION:" { print $2; exit }' project.yml)
 BUILD_NUMBER=$(awk '$1 == "CURRENT_PROJECT_VERSION:" { print $2; exit }' project.yml)
 python3 - "$APP" "$VERSION" "$BUILD_NUMBER" <<'PY'
-import pathlib, plistlib, subprocess, sys
+import pathlib, plistlib, re, sys
 app = pathlib.Path(sys.argv[1])
 info = plistlib.loads((app / 'Info.plist').read_bytes())
 assert info['CFBundleSupportedPlatforms'][0] in ('iPhoneOS', 'iPhoneSimulator')
@@ -51,6 +59,11 @@ assert ats.get('NSAllowsArbitraryLoads') is False, ats
 assert not (app / 'HelperRuntime').exists()
 assert not list(app.rglob('node_modules'))
 assert not list(app.rglob('*.entitlements'))
+conflict_copies = sorted(
+    p.relative_to(app).as_posix() for p in app.rglob('*')
+    if any(re.search(r' \d+(?=\.|$)', part) for part in p.relative_to(app).parts)
+)
+assert not conflict_copies, f'iOS 包内不得有同步冲突副本: {conflict_copies[:20]}'
 
 # Widget 是唯一允许的扩展；它不建 App Group、不申请任何额外 entitlement，
 # 只靠主 App 的 URL scheme 做跳转。多出任何其它 .appex 都视为打包事故。
@@ -67,38 +80,5 @@ assert widget_info.get('CFBundleShortVersionString') == info['CFBundleShortVersi
 assert build_number and info.get('CFBundleVersion') == build_number, info.get('CFBundleVersion')
 assert widget_info.get('CFBundleVersion') == build_number, widget_info
 
-# **iOS 不得申请任何需要付费开发者账号的 entitlement。**
-# 只放行 Personal Team 免费账号一定拿得到的那几个（与 docs/ios/validation.md
-# 实测记录的三项一致）。任何新的 com.apple.developer.* 出现都要先问一句
-# 「Personal Team 能签吗」，答不上来就别加。
-ALLOWED = {
-    'application-identifier',
-    'com.apple.application-identifier',
-    'team-identifier',
-    'com.apple.developer.team-identifier',
-    'com.apple.security.get-task-allow',
-    'get-task-allow',
-}
-result = subprocess.run(
-    ['codesign', '-d', '--entitlements', ':-', str(app)],
-    capture_output=True, text=True,
-)
-if result.returncode != 0:
-    print('（未签名产物，跳过 entitlement 检查）')
-else:
-    blob = result.stdout
-    import re
-    keys = set(re.findall(r'<key>([^<]+)</key>', blob))
-    # 平铺的 XML 形式之外，codesign 有时给 binary plist
-    if not keys and blob.lstrip().startswith('bplist'):
-        import plistlib as _pl
-        try:
-            keys = set(_pl.loads(blob.encode()).keys())
-        except Exception:
-            keys = set()
-    bad = sorted(k for k in keys if k not in ALLOWED)
-    assert not bad, f'iOS 申请了不该有的 entitlement: {bad}\n实际: {sorted(keys)}'
-    print(f'iOS entitlement 检查通过：{sorted(keys)}')
-
-print('iOS 包检查通过：无 Node、仅 Widget 扩展、后台模式仅 audio。')
+print('iOS 包检查通过：无 Node/同步副本、仅 Widget 扩展、后台模式仅 audio。')
 PY

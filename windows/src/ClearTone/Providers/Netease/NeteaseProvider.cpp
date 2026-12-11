@@ -225,6 +225,25 @@ void NeteaseProvider::resetSessionGuard()
     m_sessionGuard.reset();
 }
 
+SessionIdentity NeteaseProvider::currentSessionIdentity()
+{
+    SessionIdentity identity;
+    {
+        std::lock_guard<std::mutex> lock(m_sessionGuardGate);
+        identity.providerGeneration = m_sessionGuard.generation();
+    }
+    identity.accountID = CredentialStore::shared().load(CredentialKey::NeteaseUserID).value_or(QString());
+    identity.cookieFingerprint = sessionCookieFingerprint(loadLoginCookie());
+    return identity;
+}
+
+bool NeteaseProvider::isCurrentSessionIdentity(const SessionIdentity& identity)
+{
+    const SessionIdentity current = currentSessionIdentity();
+    return !identity.accountID.isEmpty() && identity.providerGeneration == current.providerGeneration
+        && identity.accountID == current.accountID && identity.cookieFingerprint == current.cookieFingerprint;
+}
+
 Task<std::optional<AccountInfo>> NeteaseProvider::fetchAccountInfo(CancellationToken ct)
 {
     const std::optional<QString> cookie = loadLoginCookie();
@@ -1172,51 +1191,103 @@ QJsonValue NeteaseProvider::parseJson(const QByteArray& data)
     throw MusicException::invalidResponse();
 }
 
+SessionProbeResult NeteaseProvider::classifyAccountProbeResponse(const QByteArray& data)
+{
+    QJsonValue json;
+    try {
+        json = parseJson(data);
+    } catch (...) {
+        return SessionProbeResult::Indeterminate;
+    }
+    if (!json.isObject()) return SessionProbeResult::Indeterminate;
+
+    const QJsonObject object = json.toObject();
+    const std::optional<int> code = json::optionalInt(object.value(QStringLiteral("code")));
+    if (code == 301) return SessionProbeResult::ConfirmedUnauthenticated;
+    // 错误码与 account:null 同时出现时，以故障证据为准，不能把限流或
+    // 服务端错误的空负载当成明确的登出证据。
+    if (code && *code != 200) return SessionProbeResult::Indeterminate;
+
+    const auto account = object.constFind(QStringLiteral("account"));
+    if (account == object.constEnd()) return SessionProbeResult::Indeterminate;
+    if (account->isNull()) return SessionProbeResult::ConfirmedUnauthenticated;
+    if (!account->isObject()) return SessionProbeResult::Indeterminate;
+
+    const std::optional<QString> id = json::optionalIDString(account->toObject().value(QStringLiteral("id")));
+    return id && !id->isEmpty() ? SessionProbeResult::Alive : SessionProbeResult::Indeterminate;
+}
+
+SessionProbeResult NeteaseProvider::classifyAccountProbeError(const MusicException& error)
+{
+    if (error.kind() == MusicErrorKind::SessionExpired) return SessionProbeResult::ConfirmedUnauthenticated;
+    if (error.kind() == MusicErrorKind::ApiError && error.code() == 301) {
+        return SessionProbeResult::ConfirmedUnauthenticated;
+    }
+    return SessionProbeResult::Indeterminate;
+}
+
 // MARK: - 会话失效判定
 
 void NeteaseProvider::noteSessionRejection()
 {
-    SessionGuardDecision decision = SessionGuardDecision::Ignore;
+    std::optional<SessionProbeTicket> ticket;
     {
         std::lock_guard<std::mutex> lock(m_sessionGuardGate);
-        decision = m_sessionGuard.noteRejection();
+        if (m_sessionGuard.noteRejection() == SessionGuardDecision::ProbeSession) {
+            ticket = m_sessionGuard.activeProbeTicket();
+        }
     }
-    if (decision == SessionGuardDecision::ProbeSession) {
-        detach(confirmSessionWithProbe());
-    }
+    if (ticket) detach(confirmSessionWithProbe(*ticket));
 }
 
-Task<void> NeteaseProvider::confirmSessionWithProbe()
+Task<void> NeteaseProvider::confirmSessionWithProbe(SessionProbeTicket ticket)
 {
-    bool alive = false;
+    const std::optional<QString> cookie = loadLoginCookie();
+    SessionIdentity identity;
+    identity.providerGeneration = ticket.generation;
+    identity.accountID = CredentialStore::shared().load(CredentialKey::NeteaseUserID).value_or(QString());
+    identity.cookieFingerprint = sessionCookieFingerprint(cookie);
+
+    SessionProbeResult result = SessionProbeResult::Indeterminate;
     try {
-        const std::optional<QString> cookie = loadLoginCookie();
-        const QByteArray data = co_await ([&] { return request(QStringLiteral("/user/account"), {}, cookie,
-            std::nullopt, QStringLiteral("GET"), false, CancellationToken::none()); }());
-        const QJsonValue json = parseJson(data);
-        alive = json::hasValue(json::prop(json::prop(json, "account"), "id"));
+        const QByteArray data = co_await request(QStringLiteral("/user/account"), {}, cookie,
+            std::nullopt, QStringLiteral("GET"), false, CancellationToken::none());
+        result = classifyAccountProbeResponse(data);
+    } catch (const MusicException& error) {
+        result = classifyAccountProbeError(error);
     } catch (...) {
-        alive = false;
+        result = SessionProbeResult::Indeterminate;
     }
 
     SessionGuardDecision decision = SessionGuardDecision::Ignore;
     {
         std::lock_guard<std::mutex> lock(m_sessionGuardGate);
-        decision = m_sessionGuard.resolveProbe(alive);
+        decision = m_sessionGuard.resolveProbe(ticket, result);
     }
 
     if (decision == SessionGuardDecision::SessionAlive) {
         CTLog::general().info(
             QStringLiteral("单接口返回 301/403，但 /user/account 探针正常 —— 判定为风控拒绝，保留登录态"));
+    } else if (decision == SessionGuardDecision::SessionIndeterminate) {
+        CTLog::general().info(QStringLiteral("/user/account 探针未取得明确认证证据，保留登录态并允许后续探针"));
     } else if (decision == SessionGuardDecision::SessionExpired) {
-        CTLog::security().warn(QStringLiteral("/user/account 探针同样失败，判定会话确实失效"));
+        // reset/A→B 后，旧探针即使带有明确失效结果也不能清掉新会话缓存。
+        if (!isCurrentSessionIdentity(identity)) co_return;
+        CTLog::security().warn(QStringLiteral("/user/account 返回明确未认证证据，判定会话确实失效"));
         clearCache();
-        if (sessionExpired) sessionExpired();
+        if (sessionExpired) sessionExpired(identity);
     }
     co_return;
 }
 
 // MARK: - 缓存维护
+
+QString NeteaseProvider::sessionCookieFingerprint(const std::optional<QString>& cookie)
+{
+    if (!cookie || cookie->isEmpty()) return QString();
+    return QString::fromLatin1(
+        QCryptographicHash::hash(cookie->toUtf8(), QCryptographicHash::Sha256).toHex());
+}
 
 QString NeteaseProvider::cacheKey(const QString& path, const QHash<QString, QString>& query,
     const std::optional<QString>& cookie)
@@ -1474,9 +1545,14 @@ Playlist NeteaseProvider::mapPlaylist(const QJsonValue& dict)
     if (!cover) cover = json::optionalString(json::prop(dict, "picUrl"));
     playlist.coverURL = cover;
     playlist.trackCount = json::optionalInt(json::prop(dict, "trackCount")).value_or(0);
-    playlist.creatorName = json::optionalString(json::prop(json::prop(dict, "creator"), "nickname"));
+    const QJsonValue creator = json::prop(dict, "creator");
+    playlist.creatorName = json::optionalString(json::prop(creator, "nickname"));
+    playlist.creatorID = json::optionalIDString(json::prop(creator, "userId"));
+    if (playlist.creatorID && (playlist.creatorID->isEmpty() || *playlist.creatorID == QStringLiteral("0")))
+        playlist.creatorID.reset();
     playlist.descriptionText = json::optionalString(json::prop(dict, "description"));
     playlist.isSubscribed = json::optionalBool(json::prop(dict, "subscribed")).value_or(false);
+    playlist.specialType = json::optionalInt(json::prop(dict, "specialType"));
     playlist.source = SongSource::Netease;
     return playlist;
 }

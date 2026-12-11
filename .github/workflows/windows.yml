@@ -53,8 +53,8 @@ jobs:
           cmake -S windows -B windows/build-ci -G Ninja -DCMAKE_BUILD_TYPE=Release
           "-DCMAKE_PREFIX_PATH=$env:QT_ROOT" -DCMAKE_CXX_COMPILER=g++
 
-      - name: 构建（Release）
-        run: cmake --build windows/build-ci -j
+      - name: 构建（Release，3 线程）
+        run: cmake --build windows/build-ci -j 3
 
       - name: 便携版开始菜单脚本（隔离目录）
         shell: pwsh
@@ -121,7 +121,7 @@ jobs:
         shell: pwsh
         run: >
           pwsh -NoProfile -ExecutionPolicy Bypass -File windows/scripts/build-app.ps1
-          -Arch x64 -QtRoot "$env:QT_ROOT" -Generator Ninja
+          -Arch x64 -QtRoot "$env:QT_ROOT" -Generator Ninja -BuildParallel 3
 
       - name: 启动冒烟（win-x64 发布包）
         shell: pwsh
@@ -184,7 +184,8 @@ jobs:
         shell: pwsh
         run: |
           pwsh -NoProfile -ExecutionPolicy Bypass -File windows/scripts/build-app.ps1 `
-            -Arch arm64 -QtRoot "$env:QT_ARM_ROOT" -QtHostPath "$env:QT_HOST_ROOT"
+            -Arch arm64 -QtRoot "$env:QT_ARM_ROOT" -QtHostPath "$env:QT_HOST_ROOT" `
+            -BuildParallel 3
           if ($LASTEXITCODE -ne 0) { throw 'ARM64 打包失败' }
 
       - name: 上传 ARM64 产物

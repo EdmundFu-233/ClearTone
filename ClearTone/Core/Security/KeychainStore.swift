@@ -90,6 +90,26 @@ public final class KeychainStore: @unchecked Sendable {
         setCachedValue(value, for: key)
     }
 
+    /// 扫码 / Cookie 登录的一对凭据必须一起提交。
+    ///
+    /// 先写用户 ID、后写 Cookie：若第二步失败，请求 Cookie 仍是旧值（或仍不存在），
+    /// 再回滚用户 ID 即可，不会留下「新 Cookie + 旧账号」这种会串号的组合。
+    /// 后端 `save` 是单次原子替换；只有它成功后才会继续下一步。
+    public func saveNeteaseCredentials(cookie: String, userID: String) throws {
+        let previousUserID = try load(for: .neteaseUserID)
+        try save(userID, for: .neteaseUserID)
+        do {
+            try save(cookie, for: .neteaseCookie)
+        } catch {
+            if let previousUserID {
+                try? save(previousUserID, for: .neteaseUserID)
+            } else {
+                try? delete(for: .neteaseUserID)
+            }
+            throw error
+        }
+    }
+
     public func load(for key: Key) throws -> String? {
         if let cached = cachedValue(for: key) { return cached }
         let value = try readUncached(key)

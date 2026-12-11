@@ -9,11 +9,47 @@
 
 #include <QApplication>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QMessageBox>
 #include <QPixmapCache>
 #include <QTemporaryFile>
 #include <QStyleFactory>
 #include <QTimer>
+
+namespace {
+
+/// 冒烟成功必须包含「本地 helper 完成带 token 的认证健康检查」。
+/// 仅窗口存活或进程文件存在都不算就绪；失败/超时给出非零退出码。
+ct::Task<void> runSmokeTest(int seconds, int& exitCode)
+{
+    QElapsedTimer timer;
+    timer.start();
+    try {
+        co_await ct::HelperProcessManager::shared().startIfNeeded(ct::CancellationToken::none());
+    } catch (const ct::MusicException& error) {
+        exitCode = 2;
+        ct::CTLog::helper().error(
+            QStringLiteral("冒烟失败：本地服务未就绪：%1").arg(error.userFacingMessage()));
+        QCoreApplication::exit(exitCode);
+        co_return;
+    } catch (...) {
+        exitCode = 2;
+        ct::CTLog::helper().error(QStringLiteral("冒烟失败：本地服务启动异常"));
+        QCoreApplication::exit(exitCode);
+        co_return;
+    }
+
+    const qint64 deadline = timer.elapsed() + qint64(seconds) * 1000;
+    while (timer.elapsed() < deadline) {
+        co_await ct::Delay(100, ct::CancellationToken::none());
+    }
+    co_await ct::HelperProcessManager::shared().stop();
+    exitCode = 0;
+    ct::CTLog::general().info(QStringLiteral("冒烟通过：本地服务健康检查成功"));
+    QCoreApplication::exit(0);
+}
+
+} // namespace
 
 int main(int argc, char** argv)
 {
@@ -68,16 +104,28 @@ int main(int argc, char** argv)
             ct::PlayerController::shared().persistNow();
         } catch (...) {
         }
-        try {
-            ct::HelperProcessManager::shared().stop();
-        } catch (...) {
-        }
+        // 冒烟路径已在退出前 co_await stop；普通退出仍触发异步收尾。
+        ct::detach(ct::HelperProcessManager::shared().stop());
     });
 
+    int smokeExitCode = 0;
     if (smokeSeconds > 0) {
-        ct::CTLog::general().info(QStringLiteral("冒烟测试模式：%1 秒后自动退出").arg(smokeSeconds));
-        QTimer::singleShot(smokeSeconds * 1000, &app, &QCoreApplication::quit);
+        ct::CTLog::general().info(
+            QStringLiteral("冒烟测试模式：等待本地服务就绪，至少运行 %1 秒").arg(smokeSeconds));
+        // 首轮必须等事件循环真正开始：启动失败若在 exec() 前调用 exit()，
+        // Qt 会忽略这次退出请求，测试进程将永远不结束。
+        QTimer::singleShot(0, &app, [smokeSeconds, &smokeExitCode] {
+            ct::detach(runSmokeTest(smokeSeconds, smokeExitCode));
+        });
+        QTimer::singleShot(45000, &app, [&app, &smokeExitCode] {
+            if (smokeExitCode == 0) {
+                smokeExitCode = 3;
+                ct::CTLog::helper().error(QStringLiteral("冒烟超时：本地服务未完成就绪"));
+                app.exit(3);
+            }
+        });
     }
 
-    return app.exec();
+    const int appExitCode = app.exec();
+    return smokeSeconds > 0 ? smokeExitCode : appExitCode;
 }
