@@ -12,6 +12,7 @@ final class PlaybackAudioFormatTests: XCTestCase {
             let asset = AVURLAsset(url: Self.fixtures.appendingPathComponent(filename))
             let metadata = await PlaybackAudioFormat.inspect(asset)
             XCTAssertEqual(metadata?.codec, codec, filename)
+            XCTAssertGreaterThan(try XCTUnwrap(metadata?.sampleRate), 0, filename)
         }
     }
 

@@ -1,5 +1,7 @@
 #pragma once
 
+#include "Core/Event.h"
+
 #include <QDateTime>
 #include <QHash>
 #include <QList>
@@ -69,7 +71,7 @@ public:
     static bool hasInvalidHeader(const QUrl& file);
     void clearAll();
 
-    std::function<void()> stateChanged;
+    Event<> stateChanged;
 
 private:
     struct PendingCache {

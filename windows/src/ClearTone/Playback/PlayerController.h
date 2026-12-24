@@ -205,6 +205,7 @@ private:
     bool m_isAccountVIP = false;
     std::optional<AudioQuality> m_actualQuality;
     bool m_isCurrentFromCache = false;
+    bool m_isPreview = false;
     float m_playbackRate = 1.0f;
     std::optional<QDateTime> m_sleepTimerEndDate;
     double m_sleepTimerRemaining = 0;

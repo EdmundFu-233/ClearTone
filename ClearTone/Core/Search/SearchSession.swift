@@ -99,7 +99,9 @@ final class SearchSession: ObservableObject {
             do {
                 let found = try await provider.search(query: query, type: type, page: 1, limit: pageSize)
                 guard !Task.isCancelled, generation == self.generation else { return }
-                self.result = found
+                var first = SearchResult()
+                first.appendPage(found, type: type)
+                self.result = first
                 isLoading = false
             } catch {
                 guard !Task.isCancelled, generation == self.generation else { return }
@@ -142,19 +144,7 @@ final class SearchSession: ObservableObject {
                 let more = try await provider.search(query: query, type: type, page: page, limit: pageSize)
                 // 期间发起了新搜索 / 清空了结果集：本次分页作废，旧结果不得混入
                 guard !Task.isCancelled, generation == self.generation else { return }
-                var merged = self.result ?? SearchResult()
-                // 四种类型都要能翻页。此前只追加 songs，于是歌手/专辑/歌单
-                // 永远停在第一页 30 条 —— 接口是支持 offset 分页的。
-                switch type {
-                case .song: merged.songs.append(contentsOf: more.songs)
-                case .artist: merged.artists.append(contentsOf: more.artists)
-                case .album: merged.albums.append(contentsOf: more.albums)
-                case .playlist: merged.playlists.append(contentsOf: more.playlists)
-                }
-                // 分页只影响当前类型的计数，别的类型保持原值
-                merged.totalCount = more.totalCount
-                merged.hasMore = more.hasMore
-                self.result = merged
+                self.result?.appendPage(more, type: type)
             } catch {
                 guard !Task.isCancelled, generation == self.generation else { return }
                 currentPage = page - 1
@@ -219,4 +209,32 @@ final class SearchSession: ObservableObject {
         isLoading = false
         isLoadingMore = false
     }
+}
+
+extension SearchResult {
+    // 搜索排名可能在翻页间变化。保留首次出现的位置，翻页仍按服务端页码推进。
+    mutating func appendPage(_ page: SearchResult, type: SearchType) {
+        func appendUnique<Item: Identifiable>(_ incoming: [Item], to rows: inout [Item]) {
+            var seen = Set(rows.map(\.id))
+            rows.append(contentsOf: incoming.filter { seen.insert($0.id).inserted })
+        }
+        switch type {
+        case .song: appendUnique(page.songs, to: &songs)
+        case .artist: appendUnique(page.artists, to: &artists)
+        case .album: appendUnique(page.albums, to: &albums)
+        case .playlist: appendUnique(page.playlists, to: &playlists)
+        }
+        if page.totalCount > 0 { totalCount = page.totalCount }
+        hasMore = page.hasMore && !page.isEmpty
+    }
+
+    // 在去重前按返回页大小判断。明确的 hasMore 优先于估算。
+    func canLoadNextPage(reported: Bool?, page: Int, limit: Int) -> Bool {
+        guard !isEmpty, page > 0, limit > 0 else { return false }
+        if let reported { return reported }
+        if totalCount > 0 { return page <= (totalCount - 1) / limit }
+        return loadedCount >= limit
+    }
+
+    var loadedCount: Int { songs.count + artists.count + albums.count + playlists.count }
 }

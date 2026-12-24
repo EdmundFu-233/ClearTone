@@ -22,6 +22,7 @@
 #include <QPushButton>
 #include <QScrollArea>
 #include <QScrollBar>
+#include <QPointer>
 #include <QTimer>
 #include <QVBoxLayout>
 
@@ -372,7 +373,6 @@ void SearchView::submit()
     m_assist.recordSearch(keyword);
     if (AppState::shared().searchQuery() != keyword) AppState::shared().setSearchQuery(keyword);
     closeAssist();
-    m_pendingScrollToEnd = false;
     m_session.submit(m_searchType);
     render();
 }
@@ -469,6 +469,9 @@ void SearchView::render()
 
     if (!m_hasRendered || key != m_renderedResultKey || loading != m_renderedLoading
         || error != m_renderedError || type != m_renderedType) {
+        const int position = m_scrollBar && !loading && !m_renderedLoading
+            && m_session.activeQuery() == m_renderedQuery && type == m_renderedType ? m_scrollBar->value() : 0;
+        m_renderedQuery = m_session.activeQuery();
         m_hasRendered = true;
         m_renderedResultKey = key;
         m_renderedLoading = loading;
@@ -476,10 +479,14 @@ void SearchView::render()
         m_renderedType = type;
         hookScrollbar(nullptr);
         setHost(m_resultLayout, buildResults(), true);
-        if (m_pendingScrollToEnd) {
-            m_pendingScrollToEnd = false;
-            QTimer::singleShot(0, this, [this] {
-                if (m_scrollBar != nullptr) m_scrollBar->setValue(m_scrollBar->maximum());
+        if (position > 0 && m_scrollBar) {
+            // Wait for layout before restoring the old viewport. Ignore stale callbacks.
+            QPointer<QScrollBar> bar(m_scrollBar);
+            QTimer::singleShot(0, this, [this, bar, position] {
+                if (!bar || bar != m_scrollBar) return;
+                m_restoringScroll = true;
+                bar->setValue(position);
+                m_restoringScroll = false;
             });
         }
     }
@@ -490,15 +497,13 @@ QString SearchView::resultKey() const
 {
     const std::optional<SearchResult>& result = m_session.result();
     if (!result.has_value()) return QStringLiteral("none");
-    return QStringLiteral("%1|%2|%3|%4|%5|%6|%7|%8")
+    return QStringLiteral("%1|%2|%3|%4|%5|%6")
         .arg(m_session.activeQuery().value_or(QString()))
         .arg(static_cast<int>(m_session.displayType()))
         .arg(result->songs.size())
         .arg(result->artists.size())
         .arg(result->albums.size())
-        .arg(result->playlists.size())
-        .arg(result->hasMore ? 1 : 0)
-        .arg(m_session.currentPage());
+        .arg(result->playlists.size());
 }
 
 QWidget* SearchView::buildResults()
@@ -571,6 +576,18 @@ QWidget* SearchView::buildFooter()
     layout->setSpacing(CTSpacing::Sm);
     layout->setAlignment(Qt::AlignCenter);
 
+    const auto& result = m_session.result();
+    if (m_session.isLoading() || !result || result->isEmpty()) return panel;
+    const auto count = result->loadedCount();
+    const QString progressText = result->hasMore && result->totalCount > count
+        ? QStringLiteral("已加载 %1 / %2").arg(count).arg(result->totalCount)
+        : QStringLiteral("已加载 %1 项").arg(count);
+    auto* summary = ui::secondaryLabel(progressText);
+    const QString query = m_session.activeQuery().value_or(QString());
+    summary->setTextFormat(Qt::PlainText);
+    summary->setText(QStringLiteral("“") + summary->fontMetrics().elidedText(query, Qt::ElideRight, 160)
+                     + QStringLiteral("”  ·  ") + progressText);
+    layout->addWidget(summary);
     if (m_session.isLoadingMore()) {
         auto* progress = new QProgressBar(panel);
         progress->setRange(0, 0);
@@ -589,10 +606,9 @@ QWidget* SearchView::buildFooter()
         layout->addWidget(ui::linkButton(L10n::Common::Retry, [this] { m_session.loadMore(); }));
         return panel;
     }
-    if (m_session.result().has_value() && m_session.result()->hasMore) {
+    if (result->hasMore) {
         auto* more = ui::ghostButton(QStringLiteral("加载更多"));
         connect(more, &QPushButton::clicked, this, [this] {
-            m_pendingScrollToEnd = true;
             m_session.loadMore();
         });
         layout->addWidget(more);
@@ -840,12 +856,11 @@ void SearchView::hookScrollbar(QScrollBar* bar)
 
 void SearchView::onResultScroll()
 {
-    if (m_scrollBar == nullptr) return;
+    if (m_restoringScroll || m_scrollBar == nullptr) return;
     if (m_scrollBar->maximum() <= 0) return;
-    if (m_scrollBar->value() + m_scrollBar->pageStep() < m_scrollBar->maximum() - 64) return;
+    if (m_scrollBar->maximum() - m_scrollBar->value() > qMax(1, m_scrollBar->pageStep() / 3)) return;
     if (m_session.isLoading() || m_session.isLoadingMore() || m_session.paginationError()) return;
     if (!m_session.result().has_value() || !m_session.result()->hasMore) return;
-    m_pendingScrollToEnd = true;
     m_session.loadMore();
 }
 

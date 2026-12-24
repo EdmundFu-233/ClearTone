@@ -262,7 +262,9 @@ public actor NeteaseProvider: MusicProvider {
             searchResult.totalCount = result["playlistCount"] as? Int ?? 0
         }
 
-        searchResult.hasMore = (result["hasMore"] as? Bool) ?? (page * limit < searchResult.totalCount)
+        searchResult.hasMore = searchResult.canLoadNextPage(
+            reported: result["hasMore"] as? Bool, page: page, limit: limit
+        )
         return searchResult
     }
 

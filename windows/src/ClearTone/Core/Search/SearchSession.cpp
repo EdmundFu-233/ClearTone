@@ -2,6 +2,7 @@
 
 #include "Core/AsyncUtils.h"
 
+#include <QSet>
 #include <utility>
 
 namespace ct {
@@ -11,6 +12,31 @@ namespace {
 std::optional<QString> userMessage(const std::exception& error)
 {
     return MusicException::unknown(QString::fromUtf8(error.what())).userFacingMessage();
+}
+
+// Keep the first occurrence and the server's order, including on page one.
+template<typename T>
+void appendUnique(QList<T>& rows, const QList<T>& page)
+{
+    QSet<QString> seen;
+    for (const auto& row : std::as_const(rows)) seen.insert(row.id);
+    for (const auto& row : page) {
+        if (seen.contains(row.id)) continue;
+        seen.insert(row.id);
+        rows.append(row);
+    }
+}
+
+void appendPage(SearchResult& result, const SearchResult& page, SearchType type)
+{
+    switch (type) {
+    case SearchType::Song: appendUnique(result.songs, page.songs); break;
+    case SearchType::Artist: appendUnique(result.artists, page.artists); break;
+    case SearchType::Album: appendUnique(result.albums, page.albums); break;
+    case SearchType::Playlist: appendUnique(result.playlists, page.playlists); break;
+    }
+    if (page.totalCount > 0) result.totalCount = page.totalCount;
+    result.hasMore = page.hasMore && !page.isEmpty();
 }
 
 } // namespace
@@ -95,7 +121,7 @@ Task<void> SearchSession::searchPageAsync(
         SearchResult found = co_await m_provider->search(query, type, page, pageSize, ct);
         if (!*alive) co_return;
         if (generation == m_generation && !ct.isCancellationRequested()) {
-            m_result = std::move(found);
+            appendPage(m_result.emplace(), found, type);
             notifyChanged();
         }
     } catch (const MusicException& error) {
@@ -155,24 +181,7 @@ Task<void> SearchSession::loadMorePageAsync(
         SearchResult more = co_await m_provider->search(query, type, page, pageSize, ct);
         if (!*alive) co_return;
         if (generation == m_generation && !ct.isCancellationRequested()) {
-            SearchResult merged = m_result.value_or(SearchResult{});
-            switch (type) {
-            case SearchType::Song:
-                merged.songs.append(more.songs);
-                break;
-            case SearchType::Artist:
-                merged.artists.append(more.artists);
-                break;
-            case SearchType::Album:
-                merged.albums.append(more.albums);
-                break;
-            case SearchType::Playlist:
-                merged.playlists.append(more.playlists);
-                break;
-            }
-            merged.totalCount = more.totalCount;
-            merged.hasMore = more.hasMore;
-            m_result = std::move(merged);
+            appendPage(*m_result, more, type);
             notifyChanged();
         }
     } catch (const MusicException& error) {

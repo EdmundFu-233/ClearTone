@@ -158,10 +158,13 @@ struct NowPlayingView: View {
             Text(player.currentSong?.artistNames ?? "让音乐陪你一会儿")
                 .font(.system(size: 15)).foregroundStyle(.white.opacity(0.75)).lineLimit(2)
             if let info = player.playingSourceInfo, let song = player.currentSong {
-                let label = Label(info.text, systemImage: info.isFromCache ? "internaldrive" : "waveform")
-                    .font(.caption.weight(.medium)).foregroundStyle(.white.opacity(0.8))
+                let label = Label(info.summary, systemImage: info.isFromCache ? "internaldrive" : "waveform")
+                    .font(.caption.weight(.medium)).monospacedDigit()
+                    .foregroundStyle(.white.opacity(0.9))
+                    .lineLimit(2).fixedSize(horizontal: false, vertical: true)
+                    .accessibilityHint(info.detail)
                     .padding(.horizontal, 10).padding(.vertical, 6)
-                    .background(.white.opacity(0.08), in: Capsule())
+                    .background(.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
                 if song.source == .netease {
                     SongQualityMenu(songID: song.id, help: info.detail) { label }
                 } else { label.help(info.detail) }

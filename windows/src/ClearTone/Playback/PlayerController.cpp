@@ -158,6 +158,7 @@ void PlayerController::beginPlay(const Song& song, const std::optional<double>& 
     m_loadCts = std::make_shared<CancellationTokenSource>();
     const CancellationToken ct = m_loadCts->token();
     m_isUserSeeking = false;
+    m_isPreview = false;
     setActualQuality(std::nullopt);
     setIsCurrentFromCache(false);
     detachCurrentMedia();
@@ -243,6 +244,7 @@ void PlayerController::onPlayableResolved(
     if (m_playbackState.songId != song.id) return;
     m_isLoadInFlight = false;
     m_sourceURL = toUrl(playable.url);
+    m_isPreview = playable.isPreview;
     m_sourceQualityHint = playable.quality;
     setActualQuality(playable.quality);
     setIsCurrentFromCache(playable.isCached);
@@ -298,10 +300,12 @@ void PlayerController::startPlayback(const QUrl& url, const Song& song, quint64 
     };
     callbacks.onAudioFormat = [this, generation](const AudioTrackFormat& format) {
         if (generation != m_generation || m_recoveryError || !m_sourceQualityHint) return;
-        auto quality = *m_sourceQualityHint;
+        auto quality = m_actualQuality.value_or(*m_sourceQualityHint);
         const bool hasMpegLayerHint = quality.codec == QStringLiteral("MP3") || quality.codec == QStringLiteral("MP2");
-        if (!hasMpegLayerHint || format.codec != QStringLiteral("MPEG Audio")) quality.codec = format.codec;
-        if (format.bitrateKbps) quality.bitrate = format.bitrateKbps;
+        if (format.codec && !format.codec->trimmed().isEmpty()
+            && (!hasMpegLayerHint || format.codec != QStringLiteral("MPEG Audio"))) quality.codec = format.codec;
+        if (format.bitrateKbps.value_or(0) > 0) quality.bitrate = format.bitrateKbps;
+        if (format.sampleRate.value_or(0) > 0) quality.sampleRate = format.sampleRate;
         setActualQuality(std::move(quality));
     };
     callbacks.onTimeChanged = [this, generation](double seconds) { onEngineTimeChanged(generation, seconds); };
@@ -1005,6 +1009,7 @@ void PlayerController::handlePlayError(const MusicException& error, const Song& 
         AudioCacheManager::shared().invalidateDamagedItem(songID, failedURL);
         m_bypassCache = true;
     }
+    m_isPreview = false;
     setActualQuality(std::nullopt);
     setIsCurrentFromCache(false);
     setCurrentTime(m_lastPlaybackPosition);
@@ -1181,6 +1186,7 @@ void PlayerController::stopPlayback()
     setBufferedTime(0);
     m_pendingRestoreTime.reset();
     m_pendingUrl.reset();
+    m_isPreview = false;
     setActualQuality(std::nullopt);
     setIsCurrentFromCache(false);
     AudioCacheManager::shared().setCurrentCachedSong(std::nullopt);
@@ -1305,7 +1311,7 @@ std::optional<PlayingSourceInfo> PlayerController::playingSource() const
         ? effectiveQualityFor(m_currentSong->id) : QualityLevel::Unknown, m_isCurrentFromCache,
         meta ? std::optional<QString>(meta->formatName) : std::nullopt,
         meta ? std::optional<int>(meta->bitrateKbps) : std::nullopt,
-        AudioCacheManager::shared().cachingSongIDs().contains(m_currentSong->id));
+        AudioCacheManager::shared().cachingSongIDs().contains(m_currentSong->id), m_isPreview);
 }
 
 bool PlayerController::isRateAdjusted() const

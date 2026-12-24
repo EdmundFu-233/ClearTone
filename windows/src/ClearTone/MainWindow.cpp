@@ -1,6 +1,7 @@
 #include "MainWindow.h"
 
 #include "App/CloseBehaviorPolicy.h"
+#include "Playback/AudioCacheManager.h"
 #include "App/MediaSessionIntegration.h"
 #include "App/MiniPlayerWindow.h"
 #include "App/SidebarShortcuts.h"
@@ -350,6 +351,7 @@ void MainWindow::subscribeEvents()
     appendSubscription(m_unsubscribers, player.onDurationChanged, [this] { updateBarProgress(); });
     appendSubscription(m_unsubscribers, player.onPositionChanged, [this] { updateBarProgress(); });
     appendSubscription(m_unsubscribers, player.timeUpdated, [this](double) { updateBarProgress(); });
+    appendSubscription(m_unsubscribers, AudioCacheManager::shared().stateChanged, [this] { updateBarSong(); });
     appendSubscription(m_unsubscribers, player.onQualityChanged, [this] { updateBarSong(); });
     appendSubscription(m_unsubscribers, player.onPlaybackRateChanged, [this] { updateBarRate(); });
     appendSubscription(m_unsubscribers, player.onSleepTimerChanged, [this] { updateSleepButton(); });
@@ -1425,7 +1427,11 @@ void MainWindow::updateBarSong()
         "QPushButton:hover { background: %2; border-radius: 6px; }")
                                     .arg(m_bar.likeForeground().name(),
                                         CTColors::overlay().name()));
-    m_qualityButton->setText(m_bar.qualityLabel());
+    const auto source = PlayerController::shared().playingSource();
+    const auto label = source ? source->text : m_bar.qualityLabel();
+    m_qualityButton->setText(label);
+    m_qualityButton->setToolTip(source ? source->detail : L10n::Player::Quality);
+    m_qualityButton->setAccessibleName(QStringLiteral("切换音质，%1").arg(source ? source->summary : label));
     if (m_nowPlayingTitle != nullptr) m_nowPlayingTitle->setFullText(m_bar.title());
 }
 

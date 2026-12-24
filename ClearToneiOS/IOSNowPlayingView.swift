@@ -123,8 +123,22 @@ struct IOSNowPlayingView: View {
                 )
             }
             if let info = player.playingSourceInfo {
-                Text(info.detail.isEmpty ? info.text : info.detail)
-                    .font(.caption).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
+                let summary = Label(info.summary, systemImage: info.isFromCache ? "internaldrive" : "waveform")
+                    .font(.subheadline.weight(.medium)).monospacedDigit()
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                if info.additionalDetails.isEmpty {
+                    summary
+                } else {
+                    DisclosureGroup {
+                        Text(info.additionalDetails)
+                            .font(.footnote).foregroundStyle(.secondary).lineSpacing(4)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.top, 6)
+                    } label: { summary.frame(minHeight: 44) }
+                    .padding(.horizontal, 12)
+                    .background(.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 12))
+                }
             }
             if case .failed(_, let reason) = player.playbackState {
                 VStack(spacing: 10) {

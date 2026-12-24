@@ -32,6 +32,23 @@ class PlayingSourceFormatterTests : public QObject {
     Q_OBJECT
 
 private slots:
+    void testSourceSummary()
+    {
+        auto quality = makeQuality(QualityLevel::Lossless, 944, QStringLiteral("flac"));
+        quality.sampleRate = 44100;
+        quality.bitDepth = 24;
+        const auto info = describe(quality, QualityLevel::Lossless, false, QStringLiteral("AAC"), 128);
+        QVERIFY(info);
+        QCOMPARE(info->summary, QStringLiteral("在线 · FLAC · 944 kbps · 44.1 kHz · 24 bit"));
+        quality.sampleRate = -1;
+        quality.bitDepth = 0;
+        const auto cached = describe(quality, QualityLevel::ExHigh, true);
+        QCOMPARE(cached->summary, QStringLiteral("本地缓存 · FLAC · 944 kbps"));
+        QVERIFY(!cached->detail.contains(QStringLiteral("请求音质")));
+        const auto preview = playingSourceFormatter::describe(quality, QualityLevel::ExHigh, false,
+            std::nullopt, std::nullopt, false, true);
+        QVERIFY(preview->summary.startsWith(QStringLiteral("试听")));
+    }
     void testFreshSongShowsStreamBitrateNotCache();
     void testCachingDoesNotReplaceStreamBitrate();
     void testCachedButStreamingOnlineKeepsStreamBitrate();

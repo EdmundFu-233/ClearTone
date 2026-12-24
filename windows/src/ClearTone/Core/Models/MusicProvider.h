@@ -54,9 +54,22 @@ struct SearchResult {
     int totalCount = 0;
     bool hasMore = false;
 
+    qsizetype loadedCount() const
+    {
+        return songs.size() + artists.size() + albums.size() + playlists.size();
+    }
+
+    bool canLoadNextPage(std::optional<bool> reported, int page, int limit) const
+    {
+        if (isEmpty() || limit <= 0 || page <= 0) return false;
+        if (reported) return *reported;
+        if (totalCount > 0) return qint64(page) * limit < totalCount;
+        return loadedCount() >= limit;
+    }
+
     bool isEmpty() const
     {
-        return songs.isEmpty() && artists.isEmpty() && albums.isEmpty() && playlists.isEmpty();
+        return loadedCount() == 0;
     }
 };
 

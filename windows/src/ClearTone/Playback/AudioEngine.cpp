@@ -222,6 +222,8 @@ private:
             if (!format.codec || *format.codec == QLatin1String("MPEG Audio")) {
                 if (const auto original = codecName(audio->i_original_fourcc, m_state->url)) format.codec = original;
             }
+            if (audio->audio && audio->audio->i_rate > 0 && audio->audio->i_rate <= 768000)
+                format.sampleRate = int(audio->audio->i_rate);
             if (audio->i_bitrate >= 1000) format.bitrateKbps = int(audio->i_bitrate / 1000);
         };
 #if LIBVLC_VERSION_MAJOR >= 4

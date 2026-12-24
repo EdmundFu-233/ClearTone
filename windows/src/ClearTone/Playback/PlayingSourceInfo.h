@@ -48,6 +48,7 @@ struct PlayingSourceInfo {
     bool isFromCache = false;
     CacheHint cache;
     QString detail;
+    QString summary;
 
     bool operator==(const PlayingSourceInfo&) const = default;
 };
@@ -57,7 +58,7 @@ namespace playingSourceFormatter {
 std::optional<PlayingSourceInfo> describe(const std::optional<AudioQuality>& actualQuality,
     QualityLevel requestedLevel, bool isFromCache,
     const std::optional<QString>& cacheFormat = std::nullopt,
-    const std::optional<int>& cacheBitrateKbps = std::nullopt, bool isCaching = false);
+    const std::optional<int>& cacheBitrateKbps = std::nullopt, bool isCaching = false, bool isPreview = false);
 
 } // namespace playingSourceFormatter
 

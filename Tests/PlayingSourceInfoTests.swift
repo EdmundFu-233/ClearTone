@@ -27,6 +27,27 @@ final class PlayingSourceFormatterTests: XCTestCase {
         )
     }
 
+    func testSummaryUsesTrackSpecsAndSeparatesCache() throws {
+        let quality = AudioQuality(level: .lossless, bitrate: 944, sampleRate: 44100,
+                                   bitDepth: 24, isActual: true, codec: "flac")
+        let info = try XCTUnwrap(describe(quality: quality, cacheFormat: "AAC", cacheBitrate: 128))
+        XCTAssertEqual(info.summary, "在线 · FLAC · 944 kbps · 44.1 kHz · 24 bit")
+        XCTAssertTrue(info.additionalDetails.contains("AAC 128 kbps"))
+        let cached = try XCTUnwrap(describe(quality: quality, fromCache: true))
+        XCTAssertTrue(cached.summary.hasPrefix("本地缓存"))
+        XCTAssertFalse(cached.detail.contains("请求音质"))
+        let preview = PlayingSourceFormatter.describe(actualQuality: quality, requestedLevel: .exhigh,
+                                                     isFromCache: false, isPreview: true)
+        XCTAssertTrue(preview?.summary.hasPrefix("试听") == true)
+    }
+
+    func testLocalTrackSkipsInvalidSpecs() throws {
+        let quality = AudioQuality(level: .unknown, sampleRate: -1, bitDepth: 0, isActual: true, codec: "ALAC")
+        let info = try XCTUnwrap(describe(quality: quality, requested: nil))
+        XCTAssertEqual(info.summary, "本地文件 · ALAC")
+        XCTAssertTrue(info.additionalDetails.isEmpty)
+    }
+
     // MARK: 第一次听（无缓存 / 正在缓存）
 
     func testFreshSongShowsStreamBitrateNotCache() throws {

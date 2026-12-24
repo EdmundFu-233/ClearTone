@@ -390,12 +390,16 @@ void PlaybackRecoveryTests::lateURLAndCodecCannotReplaceNewSource()
     auto staleFormat = h.engine->callbacks.onAudioFormat;
     h.player.next();
     QTRY_COMPARE(h.engine->starts, 2);
-    h.engine->callbacks.onAudioFormat({QStringLiteral("AAC"), 91});
-    staleFormat({QStringLiteral("ALAC"), 700});
+    h.engine->callbacks.onAudioFormat({QStringLiteral("AAC"), 91, 48000});
+    h.engine->callbacks.onAudioFormat({std::nullopt, 0, std::nullopt});
+    QCOMPARE(h.player.actualQuality()->sampleRate.value_or(0), 48000);
+    QCOMPARE(h.player.actualQuality()->bitrate.value_or(0), 91);
+    staleFormat({QStringLiteral("ALAC"), 700, 96000});
     gate.open();
     QTest::qWait(20);
     QCOMPARE(h.player.currentSong()->id, QStringLiteral("latest"));
     QCOMPARE(h.player.actualQuality()->codec.value_or(QString()), QStringLiteral("AAC"));
+    QCOMPARE(h.player.actualQuality()->sampleRate.value_or(0), 48000);
     QCOMPARE(h.engine->starts, 2);
     QVERIFY(!AudioCacheManager::shared().cachingSongIDs().contains(QStringLiteral("abandoned")));
 }

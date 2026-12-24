@@ -202,10 +202,15 @@ struct IOSSearchView: View {
             if session.isLoading { ProgressView("正在搜索…") }
             if let error = session.errorMessage { IOSFailure(message: error) { session.retry(type: type) } }
             if let result = session.result, !session.isLoading, session.errorMessage == nil {
-                if result.isEmpty { ContentUnavailableView.search(text: session.activeQuery ?? "") }
+                if result.isEmpty {
+                    ContentUnavailableView.search(text: session.activeQuery ?? "")
+                } else {
+                    SearchResultSummary(query: session.activeQuery ?? "", result: result)
+                        .listRowBackground(Color.clear)
+                }
                 switch session.displayType {
                 case .song:
-                    ForEach(Array(result.songs.enumerated()), id: \.offset) { index, song in
+                    ForEach(Array(result.songs.enumerated()), id: \.element.id) { index, song in
                         IOSSongRow(song: song) { player.play(songs: result.songs, startAt: index) }
                     }
                 case .playlist: ForEach(result.playlists) { IOSPlaylistRow(playlist: $0) }
@@ -222,13 +227,15 @@ struct IOSSearchView: View {
                         }
                     }
                 }
-                if result.hasMore, session.paginationError == nil { Button("加载更多") { session.loadMore() }.disabled(session.isLoadingMore) }
-                // 分页状态必须显式渲染：`loadMore()` 用的是 `isLoadingMore`/`paginationError`，
-                // 与整页搜索的 `isLoading`/`errorMessage` 是两套。
-                // 只看后者的话，分页失败时界面上**什么都没有** —— 用户点「加载更多」
-                // 毫无反应，也没有重试入口（同一个 store，评论页与详情页都渲染了这两项）。
-                if session.isLoadingMore { ProgressView().frame(maxWidth: .infinity) }
-                if let error = session.paginationError { IOSFailure(message: error) { session.loadMore() } }
+                if session.isLoadingMore {
+                    ProgressView("正在加载更多…").frame(maxWidth: .infinity)
+                } else if let error = session.paginationError {
+                    IOSFailure(message: error) { session.loadMore() }
+                } else if result.hasMore {
+                    Button { session.loadMore() } label: {
+                        Label("加载更多", systemImage: "chevron.down").frame(maxWidth: .infinity)
+                    }
+                }
             } else if !session.isLoading, session.errorMessage == nil {
                 if !assist.suggestions.isEmpty, !session.draftQuery.isEmpty {
                     Section("搜索建议") {

@@ -328,8 +328,8 @@ Task<SearchResult> NeteaseProvider::search(
         break;
     }
 
-    searchResult.hasMore = json::optionalBool(json::prop(result, "hasMore"))
-                               .value_or(page * limit < searchResult.totalCount);
+    searchResult.hasMore = searchResult.canLoadNextPage(
+        json::optionalBool(json::prop(result, "hasMore")), page, limit);
     co_return searchResult;
 }
 

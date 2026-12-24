@@ -124,7 +124,7 @@ std::optional<QString> PlayerBarModel::sourceText() const
 {
     const auto source = m_player->playingSource();
     if (!source) return std::nullopt;
-    return source->text;
+    return source->summary;
 }
 
 void PlayerBarModel::refreshTime()

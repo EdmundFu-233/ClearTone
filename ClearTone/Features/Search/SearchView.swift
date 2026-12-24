@@ -34,6 +34,10 @@ struct SearchView: View {
                         message: "试试更短的关键词，或切换搜索类型"
                     )
                 } else {
+                    SearchResultSummary(query: session.activeQuery ?? "", result: result)
+                        .padding(.horizontal, CTSpacing.lg)
+                        .padding(.bottom, CTSpacing.sm)
+                    Divider()
                     SearchResultList(
                         result: result,
                         type: session.displayType,

@@ -13,6 +13,7 @@ namespace ct {
 struct AudioTrackFormat {
     std::optional<QString> codec;
     std::optional<int> bitrateKbps;
+    std::optional<int> sampleRate;
 };
 
 struct AudioEngineCallbacks {

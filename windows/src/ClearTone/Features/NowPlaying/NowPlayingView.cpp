@@ -1,6 +1,7 @@
 #include "Features/NowPlaying/NowPlayingView.h"
 
 #include "App/AppState.h"
+#include "Playback/AudioCacheManager.h"
 #include "Core/Models/MusicProvider.h"
 #include "Core/Persistence/AppSettings.h"
 #include "Core/Persistence/PersistenceStore.h"
@@ -138,6 +139,9 @@ NowPlayingView::NowPlayingView(QWidget* parent)
     m_queueObserver = player.onQueueChanged.subscribe([this, alive = m_alive] {
         if (*alive) scheduleRender();
     });
+    m_cacheObserver = AudioCacheManager::shared().stateChanged.subscribe([this, alive = m_alive] {
+        if (*alive) scheduleRender();
+    });
     m_qualityObserver = player.onQualityChanged.subscribe([this, alive = m_alive] {
         if (*alive) scheduleRender();
     });
@@ -168,6 +172,7 @@ NowPlayingView::~NowPlayingView()
     player.onSongChanged.unsubscribe(m_songObserver);
     player.onStateChanged.unsubscribe(m_stateObserver);
     player.onQueueChanged.unsubscribe(m_queueObserver);
+    AudioCacheManager::shared().stateChanged.unsubscribe(m_cacheObserver);
     player.onQualityChanged.unsubscribe(m_qualityObserver);
     player.onDurationChanged.unsubscribe(m_durationObserver);
     player.onVolumeChanged.unsubscribe(m_volumeObserver);
@@ -324,7 +329,10 @@ QWidget* NowPlayingView::buildLeftColumn()
     layout->addWidget(m_artistButton, 0, Qt::AlignHCenter);
 
     m_sourceText = new QLabel(QString(), left);
+    m_sourceText->setTextFormat(Qt::PlainText);
     m_sourceText->setAlignment(Qt::AlignCenter);
+    m_sourceText->setWordWrap(true);
+    m_sourceText->setMaximumWidth(380);
     m_sourceText->setStyleSheet(QStringLiteral("color: %1; font-size: 12px;").arg(secondaryText().name()));
     layout->addWidget(m_sourceText, 0, Qt::AlignHCenter);
 
@@ -676,7 +684,7 @@ void NowPlayingView::refresh()
         isVisible() ? coverSide * 2 : coverSide);
 
     const std::optional<PlayingSourceInfo> source = player.playingSource();
-    m_sourceText->setText(source.has_value() ? source->text : QString());
+    m_sourceText->setText(source.has_value() ? source->summary : QString());
     m_sourceText->setVisible(!m_sourceText->text().isEmpty());
     m_sourceText->setToolTip(source.has_value() ? source->detail : QString());
 

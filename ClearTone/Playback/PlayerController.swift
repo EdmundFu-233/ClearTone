@@ -44,6 +44,7 @@ public final class PlayerController: ObservableObject {
     @Published public private(set) var actualQuality: AudioQuality?
     /// 当前播放是否来自本地音频缓存
     @Published public private(set) var isCurrentFromCache = false
+    private var isCurrentPreview = false
     /// 单曲音质覆盖（最新在前）。有覆盖的歌一定走网易源，不用本地缓存。
     @Published public private(set) var songQualityOverrides: [SongQualityOverride] = []
 
@@ -178,7 +179,8 @@ public final class PlayerController: ObservableObject {
             isFromCache: isCurrentFromCache,
             cacheFormat: meta?.formatName,
             cacheBitrateKbps: meta?.bitrateKbps,
-            isCaching: song.map { audioCache.cachingSongIDs.contains($0.id) } ?? false
+            isCaching: song.map { audioCache.cachingSongIDs.contains($0.id) } ?? false,
+            isPreview: isCurrentPreview
         )
     }
 
@@ -370,6 +372,7 @@ public final class PlayerController: ObservableObject {
         seekTask?.cancel()
         seekTask = nil
         isUserSeeking = false
+        isCurrentPreview = false
         actualQuality = nil
         isCurrentFromCache = false
         // 切歌一开始就停掉旧播放器：解除 item + 暂停，旧歌曲的时间观察者
@@ -467,6 +470,7 @@ public final class PlayerController: ObservableObject {
             // 拉流结束。item 刚接上、还没 readyToPlay，状态仍是 .loading，
             // 那段时间由 `playbackState.isLoading` 继续表示「还在准备」
             isLoadInFlight = false
+            isCurrentPreview = playable.isPreview
             actualQuality = playable.quality
             isCurrentFromCache = playable.isCached
             CTLog.playback.info("播放源: \(playable.isCached ? "缓存" : "在线", privacy: .public) id=\(song.id, privacy: .public) 质量=\(playable.quality.level.rawValue, privacy: .public)")
@@ -658,7 +662,9 @@ public final class PlayerController: ObservableObject {
             let metadata = await inspectAudio(asset, track)
             guard let self, !Task.isCancelled, generation == currentGeneration, let item, playerItem === item,
                   var quality = actualQuality else { return }
-            quality.codec = metadata?.codec
+            quality.codec = metadata?.codec ?? quality.codec
+            quality.sampleRate = metadata?.sampleRate ?? quality.sampleRate
+            quality.bitDepth = metadata?.bitDepth ?? quality.bitDepth
             quality.bitrate = metadata?.bitrateKbps ?? quality.bitrate
             actualQuality = quality
         }
@@ -1154,6 +1160,7 @@ public final class PlayerController: ObservableObject {
             bypassAudioCache = true
         }
         isCurrentFromCache = false
+        isCurrentPreview = false
         actualQuality = nil
         currentTime = lastPlaybackPosition
         timePublisher.send(currentTime)
@@ -1424,6 +1431,7 @@ public final class PlayerController: ObservableObject {
         currentTime = 0
         bufferedTime = 0
         pendingRestoreTime = nil
+        isCurrentPreview = false
         actualQuality = nil
         isCurrentFromCache = false
         // 复位缓存保护：换歌/停止后上一首的缓存文件不再被占用

@@ -80,7 +80,7 @@ private:
     SearchType m_searchType = SearchType::Song;
     bool m_assistOpen = false;
     bool m_suppressTextChange = false;
-    bool m_pendingScrollToEnd = false;
+    bool m_restoringScroll = false;
     bool m_hasRendered = false;
     bool m_renderScheduled = false;
     bool m_assistScheduled = false;
@@ -88,6 +88,7 @@ private:
 
     QString m_lastDataContextKey;
     QString m_lastExternalQuery;
+    std::optional<QString> m_renderedQuery;
     QString m_renderedResultKey;
     bool m_renderedLoading = false;
     std::optional<QString> m_renderedError;

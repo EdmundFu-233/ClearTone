@@ -21,24 +21,30 @@ struct PlayerBarView: View {
     private let infoWidth: CGFloat = 330
 
     var body: some View {
-        HStack(spacing: CTSpacing.lg) {
-            // 左侧：封面/歌名/歌手。
-            // 可压缩（歌名本身有 lineLimit(1)+省略号）：窗口窄时让它先让位，
-            // 否则被挤掉的会是右侧的音源标签（文字被截成 "128k"，编码都丢了）
-            infoSection
-                .frame(minWidth: 190, maxWidth: infoWidth, alignment: .leading)
-                .layoutPriority(0)
+        GeometryReader { geometry in
+            // 右侧按理想尺寸布局，直接给滑块指定随整栏宽度变化的长度。
+            let extraWidth = max(0, geometry.size.width + 2 * CTSpacing.md - 960)
+            let volumeWidth = min(132, 88 + extraWidth / 8)
+            HStack(spacing: CTSpacing.lg) {
+                // 左侧：封面/歌名/歌手。
+                // 可压缩（歌名本身有 lineLimit(1)+省略号）：窗口窄时让它先让位，
+                // 否则被挤掉的会是右侧的音源标签（文字被截成 "128k"，编码都丢了）
+                infoSection
+                    .frame(minWidth: 190, maxWidth: infoWidth, alignment: .leading)
+                    .layoutPriority(0)
 
-            // 中间：播放控制 + 进度条
-            middleSection
-                .frame(minWidth: 230, maxWidth: .infinity)
+                // 中间：播放控制 + 进度条
+                middleSection
+                    .frame(minWidth: 230, maxWidth: .infinity)
 
-            // 右侧：状态槽 + 音量 + 功能按钮
-            rightSection
-                .fixedSize(horizontal: true, vertical: false)
+                // 右侧：状态槽 + 音量 + 功能按钮
+                rightSection(volumeWidth: volumeWidth)
+                    .fixedSize(horizontal: true, vertical: false)
+            }
+            .padding(.horizontal, CTSpacing.lg)
+            .padding(.vertical, CTSpacing.sm)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .padding(.horizontal, CTSpacing.lg)
-        .padding(.vertical, CTSpacing.sm)
         .frame(height: 88)
         .ctGlassSurface(radius: 22)
         .padding(.horizontal, CTSpacing.md)
@@ -197,7 +203,7 @@ struct PlayerBarView: View {
 
     // MARK: - 右侧
 
-    private var rightSection: some View {
+    private func rightSection(volumeWidth: CGFloat) -> some View {
         HStack(spacing: CTSpacing.md) {
             // 固定宽度状态槽：任何状态都不改变右侧整体宽度
             HStack(spacing: 0) {
@@ -210,6 +216,7 @@ struct PlayerBarView: View {
             HStack(spacing: CTSpacing.xs) {
                 Button(action: { player.isMuted.toggle() }) {
                     Image(systemName: player.isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                        .frame(width: 20)
                         .foregroundStyle(CTColors.textSecondary(for: colorScheme))
                 }
                 .buttonStyle(.plain)
@@ -219,12 +226,10 @@ struct PlayerBarView: View {
                     get: { Double(player.volume) },
                     set: { player.volume = Float($0) }
                 ), in: 0...1)
-                // 音量是这一排里最可牺牲的：窗口变窄时它先收缩，
-                // 音源标签的「编码 + 码率」必须完整显示
-                .frame(minWidth: 34, maxWidth: 70)
+                .frame(width: volumeWidth)
+                .help("音量 \(player.volume.formatted(.percent.precision(.fractionLength(0))))")
                 .accessibilityLabel("音量")
             }
-            .layoutPriority(-1)
 
             // 收藏
             if let song = player.currentSong, song.source == .netease {
@@ -349,7 +354,8 @@ struct PlayerBarView: View {
         .padding(.vertical, 2)
         .background(info.isFromCache ? CTColors.accentSubtle(for: colorScheme) : CTColors.overlay(for: colorScheme))
         .cornerRadius(CTRadius.small)
-        .accessibilityLabel("\(info.isFromCache ? "正在播放缓存" : "正在播放")：\(text)")
+        .accessibilityLabel(info.summary)
+        .accessibilityHint(info.detail)
     }
 
     private var playModeIcon: String {

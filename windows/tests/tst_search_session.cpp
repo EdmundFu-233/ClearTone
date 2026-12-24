@@ -73,6 +73,20 @@ private slots:
     void testSubmitTrimsWhitespace();
 
     void testAllFourTypesPaginate();
+    void testOverlappingPages();
+    void testMissingPageMetadata()
+    {
+        SearchResult result;
+        QVERIFY(!result.canLoadNextPage(true, 1, 1));
+        result.songs.append(makeSong(QStringLiteral("a")));
+        QVERIFY(result.canLoadNextPage(std::nullopt, 1, 1));
+        QVERIFY(!result.canLoadNextPage(std::nullopt, 1, 2));
+        QVERIFY(!result.canLoadNextPage(false, 1, 1));
+        result.totalCount = 4;
+        QVERIFY(result.canLoadNextPage(std::nullopt, 1, 2));
+        QVERIFY(!result.canLoadNextPage(std::nullopt, 2, 2));
+        QVERIFY(result.canLoadNextPage(true, 2, 2));
+    }
     void testNonSongTypesWereTheRegression();
     void testNoPaginationWhenHasMoreIsFalse();
     void testPaginationUsesCommittedQueryNotDraftOnPageTwo();
@@ -87,6 +101,44 @@ private slots:
     void testDestroyDiscardsQueuedSearch();
     void testDestroyCancelsInFlightSearch();
 };
+
+static Task<SearchResult> overlappingPage(QString query, SearchType type, int page, int, CancellationToken)
+{
+    SearchResult result;
+    result.hasMore = true;
+    if (page <= 2) {
+        result = StubMusicProvider::page(query, type, 1, true);
+        const auto next = StubMusicProvider::page(query, type, page, true);
+        result.songs.append(next.songs);
+        result.artists.append(next.artists);
+        result.albums.append(next.albums);
+        result.playlists.append(next.playlists);
+        if (page == 2) result.totalCount = 0;
+    }
+    co_return result;
+}
+
+void SearchSessionTests::testOverlappingPages()
+{
+    for (auto type : searchType::all()) {
+        StubMusicProvider provider;
+        provider.searchHandler = overlappingPage;
+        SearchSession session(&provider);
+        session.setDraftQuery(QStringLiteral("A"));
+        session.submit(type);
+        QVERIFY(until([&] { return !session.isLoading(); }));
+        QVERIFY(session.result());
+        QCOMPARE(countFor(*session.result(), type), 1);
+        session.loadMore();
+        QVERIFY(until([&] { return !session.isLoadingMore(); }));
+        QCOMPARE(countFor(*session.result(), type), 2);
+        QCOMPARE(session.result()->totalCount, 100);
+        session.loadMore();
+        QVERIFY(until([&] { return !session.isLoadingMore(); }));
+        QVERIFY(!session.result()->hasMore);
+        QCOMPARE(countFor(*session.result(), type), 2);
+    }
+}
 
 void SearchSessionTests::testPaginationUsesCommittedQueryNotDraft()
 {

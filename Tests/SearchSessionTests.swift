@@ -47,7 +47,8 @@ actor RecordingSearchProvider: MusicProvider {
             ? [Song(id: "\(query)-p\(page)", title: "\(query) 第\(page)页",
                     artists: [Artist(id: "a1", name: "Artist")], source: .netease)]
             : []
-        return SearchResult(songs: songs, totalCount: 100, hasMore: page < 2)
+        let albums = type == .album ? [Album(id: "\(query)-p\(page)", name: query)] : []
+        return SearchResult(songs: songs, albums: albums, totalCount: 100, hasMore: page < 2)
     }
 
     func fetchQRCodeKey() async throws -> String { throw MusicError.unknown("unsupported") }
@@ -132,7 +133,7 @@ final class SearchSessionTests: XCTestCase {
         await assertEventually({ session.result != nil })
 
         session.loadMore()
-        await assertEventually({ await netease.calls.count == 2 })
+        await assertEventually({ session.result?.albums.map(\.id) == ["A-p1", "A-p2"] })
 
         let calls = await netease.calls
         XCTAssertEqual(calls.map(\.type), [.album, .album])
@@ -313,7 +314,7 @@ final class SearchSessionTests: XCTestCase {
 
         session.draftQuery = "B"
         session.refreshDataContext(type: .album)
-        // 按调用数等待：`.album` 的结果是空列表，
+        // 按调用数等待新请求，
         // 用 `result != nil` 判断会在上一次的结果上立刻通过
         await assertEventually({ await provider.calls.count == 2 })
 

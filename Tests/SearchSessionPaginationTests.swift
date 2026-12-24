@@ -117,6 +117,46 @@ final class SearchSessionPaginationTests: XCTestCase {
 
     // MARK: - 四种类型都能分页
 
+    func testOverlappingPagesPreserveOrderAndLastKnownTotal() {
+        for type in SearchType.allCases {
+            func page(_ ids: [String], total: Int = 0) -> SearchResult {
+                var result = SearchResult(totalCount: total, hasMore: true)
+                switch type {
+                case .song: result.songs = ids.map { Song(id: $0, title: $0, artists: [], source: .netease) }
+                case .album: result.albums = ids.map { Album(id: $0, name: $0) }
+                case .artist: result.artists = ids.map { Artist(id: $0, name: $0) }
+                case .playlist: result.playlists = ids.map { Playlist(id: $0, name: $0, source: .netease) }
+                }
+                return result
+            }
+            var result = SearchResult()
+            result.appendPage(page(["b", "b", "a"], total: 10), type: type)
+            XCTAssertEqual(result.loadedCount, 2)
+            result.appendPage(page(["a", "c", "c"]), type: type)
+            let ids = result.songs.map(\.id) + result.artists.map(\.id)
+                + result.albums.map(\.id) + result.playlists.map(\.id)
+            XCTAssertEqual(ids, ["b", "a", "c"])
+            XCTAssertEqual(result.totalCount, 10)
+            XCTAssertTrue(result.hasMore)
+            result.appendPage(page([]), type: type)
+            XCTAssertFalse(result.hasMore)
+            XCTAssertEqual(result.loadedCount, 3)
+        }
+    }
+
+    func testMissingPageMetadata() {
+        var result = SearchResult()
+        XCTAssertFalse(result.canLoadNextPage(reported: true, page: 1, limit: 1))
+        result.artists = [Artist(id: "a", name: "A")]
+        XCTAssertTrue(result.canLoadNextPage(reported: nil, page: 1, limit: 1))
+        XCTAssertFalse(result.canLoadNextPage(reported: nil, page: 1, limit: 2))
+        XCTAssertFalse(result.canLoadNextPage(reported: false, page: 1, limit: 1))
+        result.totalCount = 4
+        XCTAssertTrue(result.canLoadNextPage(reported: nil, page: 1, limit: 2))
+        XCTAssertFalse(result.canLoadNextPage(reported: nil, page: 2, limit: 2))
+        XCTAssertTrue(result.canLoadNextPage(reported: true, page: 2, limit: 2))
+    }
+
     func testAllFourTypesPaginate() async {
         for type in SearchType.allCases {
             let provider = StubProvider(totalPages: 3)

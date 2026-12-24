@@ -142,6 +142,7 @@ private:
     int m_stateObserver = 0;
     int m_queueObserver = 0;
     int m_qualityObserver = 0;
+    int m_cacheObserver = 0;
     int m_durationObserver = 0;
     int m_volumeObserver = 0;
     int m_rateObserver = 0;
