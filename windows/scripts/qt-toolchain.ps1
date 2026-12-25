@@ -90,7 +90,9 @@ function Initialize-ClearToneRustTools {
         throw '缺少 Rust（cargo / rustup）。请安装 rustup，或将 ~/.cargo/bin 加入 PATH。'
     }
     if ($MinGW) {
-        $toolchain = 'stable-x86_64-pc-windows-gnu'
+        # 固定版本，不跟 stable：1.101.0 的 GNU 主机工具链编出的构建脚本一运行就
+        # STATUS_ACCESS_VIOLATION（quote / proc-macro2）。升级前先手动触发一次打包 CI。
+        $toolchain = '1.100.1-x86_64-pc-windows-gnu'
         $installed = & rustup toolchain list
         if (-not ($installed | Where-Object { $_ -match "^$toolchain(\s|$)" })) {
             & rustup toolchain install $toolchain --profile minimal
