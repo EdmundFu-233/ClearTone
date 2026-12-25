@@ -15,6 +15,12 @@ QString unknownUserMessage(const std::exception& error)
 
 LyricsSession::LyricsSession(LyricsProviderResolver resolve) : m_resolve(std::move(resolve)) {}
 
+LyricsSession::~LyricsSession()
+{
+    *m_alive = false;
+    if (m_cts) m_cts->cancel();
+}
+
 void LyricsSession::reset()
 {
     m_token++;
@@ -30,12 +36,15 @@ void LyricsSession::reset()
 
 Task<void> LyricsSession::loadAsync(const Song* song, CancellationToken ct)
 {
+    const auto alive = m_alive;
     if (ct.isCancellationRequested()) co_return;
     reset();
 
     IMusicProvider* provider = song == nullptr ? nullptr : m_resolve(*song);
     if (song == nullptr || provider == nullptr) co_return;
 
+    // 调用方传的是指针，切歌时原对象会被改写；请求期间要用自己的一份
+    const QString songID = song->id;
     const int token = m_token;
     m_cts = std::make_shared<LinkedCancellation>(ct, CancellationToken::none());
     const CancellationToken pageToken = m_cts->token();
@@ -43,7 +52,8 @@ Task<void> LyricsSession::loadAsync(const Song* song, CancellationToken ct)
     notifyChanged();
 
     try {
-        LyricResult result = co_await provider->fetchLyrics(song->id, pageToken);
+        LyricResult result = co_await provider->fetchLyrics(songID, pageToken);
+        if (!*alive) co_return;
         if (token == m_token && !pageToken.isCancellationRequested()) {
             m_lines = std::move(result.lines);
             m_isPureMusic = result.isPureMusic;
@@ -51,11 +61,13 @@ Task<void> LyricsSession::loadAsync(const Song* song, CancellationToken ct)
             notifyChanged();
         }
     } catch (const MusicException& error) {
+        if (!*alive) co_return;
         if (!error.isCancelled() && token == m_token && !pageToken.isCancellationRequested()) {
             m_errorMessage = error.userFacingMessage();
             notifyChanged();
         }
     } catch (const std::exception& error) {
+        if (!*alive) co_return;
         if (token == m_token && !pageToken.isCancellationRequested()) {
             m_errorMessage = unknownUserMessage(error);
             notifyChanged();

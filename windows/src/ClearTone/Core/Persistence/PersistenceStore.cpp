@@ -10,6 +10,7 @@
 #include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
+#include <QSaveFile>
 
 #include <stdexcept>
 
@@ -73,16 +74,11 @@ QStringList stringsFromJson(const QJsonValue& value)
 bool writeAtomic(const QString& path, const QByteArray& data)
 {
     QDir().mkpath(QFileInfo(path).absolutePath());
-    const QString temporary = path + QStringLiteral(".tmp");
-    QFile file(temporary);
+    // 写临时文件再原子替换：中途断电或替换失败时，旧文件都还在
+    QSaveFile file(path);
     if (!file.open(QIODevice::WriteOnly)) return false;
-    if (file.write(data) != data.size()) {
-        file.close();
-        return false;
-    }
-    file.close();
-    QFile::remove(path);
-    return QFile::rename(temporary, path);
+    if (file.write(data) != data.size()) return false;
+    return file.commit();
 }
 
 } // namespace
@@ -160,17 +156,39 @@ void PersistenceStore::clearQueue()
 QJsonObject& PersistenceStore::settingsFile()
 {
     if (m_settingsLoaded) return m_settingsCache;
-    m_settingsLoaded = true;
     QFile file(settingsPath());
-    if (file.exists() && file.open(QIODevice::ReadOnly)) {
-        const QJsonDocument document = QJsonDocument::fromJson(file.readAll());
-        if (document.isObject()) m_settingsCache = document.object();
+    if (!file.exists()) {
+        m_settingsLoaded = true;
+        return m_settingsCache;
     }
+    // 文件在却打不开（被杀毒或备份软件占用）：下次再读，期间不落盘，免得用空设置盖掉它
+    if (!file.open(QIODevice::ReadOnly)) return m_settingsCache;
+    const QByteArray raw = file.readAll();
+    if (file.error() != QFileDevice::NoError) return m_settingsCache;
+    file.close();
+    m_settingsLoaded = true;
+    const QJsonDocument document = QJsonDocument::fromJson(raw);
+    if (!document.isObject()) {
+        // 内容损坏：留一份副本再重新开始
+        const QString backup = settingsPath() + QStringLiteral(".corrupt");
+        QFile::remove(backup);
+        QFile::copy(settingsPath(), backup);
+        CTLog::general().error(QStringLiteral("设置文件已损坏，已另存为 settings.json.corrupt"));
+        return m_settingsCache;
+    }
+    // 读不到期间改过的键优先
+    QJsonObject loaded = document.object();
+    for (auto it = m_settingsCache.constBegin(); it != m_settingsCache.constEnd(); ++it) loaded[it.key()] = it.value();
+    m_settingsCache = loaded;
     return m_settingsCache;
 }
 
 void PersistenceStore::persistSettingsFile()
 {
+    if (!m_settingsLoaded) {
+        CTLog::general().warn(QStringLiteral("设置文件暂时无法读取，本次改动稍后再写入"));
+        return;
+    }
     const QByteArray data = QJsonDocument(m_settingsCache).toJson(QJsonDocument::Compact);
     if (!writeAtomic(settingsPath(), data)) {
         CTLog::general().error(QStringLiteral("写入设置文件失败"));

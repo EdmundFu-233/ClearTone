@@ -11,6 +11,12 @@ public actor LocalProvider: MusicProvider {
     public let displayName = "本地音乐"
 
     private var importedSongs: [Song] = []
+    /// 曲库里记着、但此刻读不到的文件（外接硬盘没插、文件暂时读不出来）。
+    /// 落盘时必须一并写回：否则下一次导入就会把它们从曲库里永久抹掉。
+    private var unavailablePaths: [String] = []
+    private var hasRestored = false
+    /// 进行中的恢复。导入要等它，否则会拿不完整的列表覆盖磁盘上的曲库。
+    private var restoreTask: Task<Void, Never>?
 
     public init() {}
 
@@ -21,6 +27,7 @@ public actor LocalProvider: MusicProvider {
     }
 
     func importFilesWithReport(_ urls: [URL]) async throws -> LocalImportReport {
+        await ensureRestored()
         var report = LocalImportReport()
         var seen = Set(importedSongs.compactMap { $0.localFileURL?.standardizedFileURL.path })
         for url in urls {
@@ -39,7 +46,7 @@ public actor LocalProvider: MusicProvider {
                 report.failed += 1
             }
         }
-        importedSongs.append(contentsOf: report.songs)
+        merge(report.songs)
         persistLibrary()
         return report
     }
@@ -49,6 +56,7 @@ public actor LocalProvider: MusicProvider {
     }
 
     func scanDirectoryWithReport(_ url: URL) async throws -> LocalImportReport {
+        await ensureRestored()
         var report = LocalImportReport()
         var seen = Set(importedSongs.compactMap { $0.localFileURL?.standardizedFileURL.path })
         let enumerator = FileManager.default.enumerator(
@@ -73,7 +81,7 @@ public actor LocalProvider: MusicProvider {
                 report.failed += 1
             }
         }
-        importedSongs.append(contentsOf: report.songs)
+        merge(report.songs)
         persistLibrary()
         return report
     }
@@ -81,22 +89,70 @@ public actor LocalProvider: MusicProvider {
     /// 当前曲库（视图刷新用）
     public func allSongs() -> [Song] { importedSongs }
 
-    /// 启动时从磁盘恢复曲库
+    /// 从磁盘恢复曲库；之后再调用时，会补回先前读不到、现在又出现的文件。
     public func restoreLibrary() async -> [Song] {
-        guard importedSongs.isEmpty else { return importedSongs }
-        let paths = PersistenceStore.shared.loadLocalLibrary()
-        var songs: [Song] = []
-        for path in paths {
-            let url = URL(fileURLWithPath: path)
-            guard FileManager.default.fileExists(atPath: path) else { continue } // 文件已删除则跳过
-            if let song = await parseMetadata(url: url) { songs.append(song) }
+        if hasRestored {
+            await retryUnavailable()
+        } else {
+            await ensureRestored()
         }
-        importedSongs = songs
-        return songs
+        return importedSongs
+    }
+
+    private func ensureRestored() async {
+        guard !hasRestored else { return }
+        if let restoreTask {
+            await restoreTask.value
+            return
+        }
+        let task = Task { await performRestore() }
+        restoreTask = task
+        await task.value
+        restoreTask = nil
+    }
+
+    private func performRestore() async {
+        await load(paths: PersistenceStore.shared.loadLocalLibrary())
+        hasRestored = true
+    }
+
+    private func retryUnavailable() async {
+        let reachable = unavailablePaths.filter { FileManager.default.fileExists(atPath: $0) }
+        guard !reachable.isEmpty else { return }
+        await load(paths: reachable)
+    }
+
+    private func load(paths: [String]) async {
+        for path in paths {
+            let folder = (path as NSString).deletingLastPathComponent
+            // 目录还在而文件没了，才是真的被删掉；目录也不在多半是硬盘没挂载，要留着
+            if !FileManager.default.fileExists(atPath: path), FileManager.default.fileExists(atPath: folder) {
+                unavailablePaths.removeAll { $0 == path }
+                continue
+            }
+            if FileManager.default.fileExists(atPath: path),
+               let song = await parseMetadata(url: URL(fileURLWithPath: path)) {
+                merge([song])
+            } else if !unavailablePaths.contains(path) {
+                unavailablePaths.append(path)
+            }
+        }
+    }
+
+    /// 按路径去重合并。解析元数据要 `await`，期间可能有另一次导入先写进来。
+    private func merge(_ songs: [Song]) {
+        var known = Set(importedSongs.compactMap { $0.localFileURL?.standardizedFileURL.path })
+        for song in songs {
+            guard let path = song.localFileURL?.standardizedFileURL.path, known.insert(path).inserted else { continue }
+            importedSongs.append(song)
+        }
+        unavailablePaths.removeAll { known.contains(URL(fileURLWithPath: $0).standardizedFileURL.path) }
     }
 
     private func persistLibrary() {
-        PersistenceStore.shared.saveLocalLibrary(importedSongs.compactMap { $0.localFileURL?.path })
+        PersistenceStore.shared.saveLocalLibrary(
+            importedSongs.compactMap { $0.localFileURL?.path } + unavailablePaths
+        )
     }
 
     /// 稳定的曲目 ID：基于规范化路径的 SHA-256（String.hash 每次进程启动都不同）

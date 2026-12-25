@@ -63,10 +63,18 @@ public:
 
 private:
     QSet<QString> importedPathSet() const;
-    void persistLibrary() const;
+    void persistLibrary();
+    void ensurePendingLoaded();
+    void merge(const QList<Song>& songs);
 
     mutable std::mutex m_gate;
     QList<Song> m_importedSongs;
+    /// 曲库里记着、但还没读出来的文件：尚未恢复，或此刻读不到（外接硬盘没插）。
+    /// 落盘时一并写回，否则恢复途中的一次导入就会把它们从曲库里永久抹掉。
+    QStringList m_pendingPaths;
+    bool m_pendingLoaded = false;
+    /// 本次运行里解析失败过的文件，不再反复尝试（每个最多要等 15 秒）
+    QSet<QString> m_unreadable;
 };
 
 } // namespace ct

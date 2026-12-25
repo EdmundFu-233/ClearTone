@@ -106,6 +106,13 @@ public final class PersistenceStore: Sendable {
         let url = storageURL.appendingPathComponent("queue.json")
         guard let data = try? Data(contentsOf: url) else { return nil }
         guard var queue = try? Self.makeJSONDecoder().decode(PersistedQueue.self, from: data) else { return nil }
+        // 进度单独存在小文件里；只有仍对应当前曲目时才采用
+        if queue.items.indices.contains(queue.currentIndex),
+           let progressData = try? Data(contentsOf: progressFileURL),
+           let progress = try? Self.makeJSONDecoder().decode(PersistedProgress.self, from: progressData),
+           progress.itemID == queue.items[queue.currentIndex].id {
+            queue.currentTime = progress.currentTime
+        }
         queue.items = queue.items.filter { Self.isNotLegacyDemoSong($0.song) }
         // items 为空也要照常返回：调用方靠它恢复音量/播放模式/音质。
         return queue
@@ -126,7 +133,14 @@ public final class PersistenceStore: Sendable {
         Task {
             await PersistenceWriter.shared.reset()
             try? FileManager.default.removeItem(at: queueFileURL)
+            try? FileManager.default.removeItem(at: progressFileURL)
         }
+    }
+
+    /// 播放进度。队列可能有上千首，不值得为了几个字节的进度每 5 秒整份重写。
+    struct PersistedProgress: Codable, Sendable, Equatable {
+        var itemID: UUID
+        var currentTime: TimeInterval
     }
 
     // MARK: - 后台合并写
@@ -141,6 +155,10 @@ public final class PersistenceStore: Sendable {
 
         private var pendingQueue: PersistedQueue?
         private var pendingRecent: [Song]?
+        private var pendingProgress: PersistedProgress?
+        /// 每次 schedule 自增。写失败补回快照前要比对，避免旧快照盖过已写出的新快照。
+        private var queueRevision = 0
+        private var recentRevision = 0
         private var flushTask: Task<Void, Never>?
         /// 连续写失败次数。磁盘满时靠它把自动重试停住，避免 800ms 一次的死循环。
         private var consecutiveWriteFailures = 0
@@ -152,12 +170,29 @@ public final class PersistenceStore: Sendable {
         private static let maxBytes = 8 * 1024 * 1024
 
         func schedule(queue: PersistedQueue) {
-            pendingQueue = queue
+            setPending(queue: queue)
             scheduleFlush()
         }
 
+        func schedule(progress: PersistedProgress) {
+            pendingProgress = progress
+            scheduleFlush()
+        }
+
+        private func setPending(queue: PersistedQueue) {
+            pendingQueue = queue
+            queueRevision += 1
+            // 整份快照自带进度，更早的那份单独进度作废
+            pendingProgress = nil
+        }
+
+        private func setPending(recent: [Song]) {
+            pendingRecent = recent
+            recentRevision += 1
+        }
+
         func schedule(recentSongs: [Song]) {
-            pendingRecent = recentSongs
+            setPending(recent: recentSongs)
             scheduleFlush()
         }
 
@@ -179,8 +214,8 @@ public final class PersistenceStore: Sendable {
         func persistAndFlush(queue: PersistedQueue?, recentSongs: [Song]?) async {
             flushTask?.cancel()
             flushTask = nil
-            if let queue { pendingQueue = queue }
-            if let recentSongs { pendingRecent = recentSongs }
+            if let queue { setPending(queue: queue) }
+            if let recentSongs { setPending(recent: recentSongs) }
             await writePending()
         }
 
@@ -191,7 +226,17 @@ public final class PersistenceStore: Sendable {
             flushTask = nil
             pendingQueue = nil
             pendingRecent = nil
-            await writeInFlight?.value
+            pendingProgress = nil
+            await waitForInFlightWrite()
+        }
+
+        /// 等到**没有**在途落盘为止。只等一次不够：醒来时可能已有另一个等待者
+        /// 取走 pending 开始写，退出流程就会在它写完之前返回。
+        private func waitForInFlightWrite() async {
+            while let current = writeInFlight {
+                _ = await current.value
+                if writeInFlight == current { writeInFlight = nil }
+            }
         }
 
         private func scheduleFlush() {
@@ -208,6 +253,7 @@ public final class PersistenceStore: Sendable {
         private struct WriteOutcome: Sendable {
             var queueFailed = false
             var recentFailed = false
+            var progressFailed = false
         }
 
         /// 在途的整批落盘任务。`writePending` 开头先 await 它。
@@ -220,12 +266,16 @@ public final class PersistenceStore: Sendable {
 
         private func writePending() async {
             // 上一轮必须先结束，本轮的快照才谈得上「最新」
-            await writeInFlight?.value
+            await waitForInFlightWrite()
 
             let queue = pendingQueue
             let recent = pendingRecent
+            let progress = pendingProgress
+            let takenQueueRevision = queueRevision
+            let takenRecentRevision = recentRevision
             pendingQueue = nil
             pendingRecent = nil
+            pendingProgress = nil
             flushTask = nil
             // 两条链路各自独立触发：队列编辑/播放进度只 schedule(queue:)，
             // 切歌才同时 schedule(recent:)。所以必须**分别**判空、分别写。
@@ -235,7 +285,7 @@ public final class PersistenceStore: Sendable {
             // 的快照被永久丢弃（不是延后重试）。后果是：切歌之后的所有队列变更
             // （清空、加歌、拖动排序、播放模式、音量、音质、播放进度）
             // 一律不落盘，⌘Q 退出时也一样。
-            guard queue != nil || recent != nil else { return }
+            guard queue != nil || recent != nil || progress != nil else { return }
 
             // 编码 + 落盘整体放进一个 detached 任务：既离开主 actor，
             // 又保证同一时刻只有一轮 I/O 在跑（两轮各自 stat/encode/write
@@ -248,6 +298,15 @@ public final class PersistenceStore: Sendable {
                     } catch {
                         outcome.queueFailed = true
                         CTLog.general.error("队列落盘失败: \(CTLog.sanitize(error.localizedDescription))")
+                    }
+                }
+                // 必须在队列之后：写队列会清掉旧的进度文件
+                if let progress {
+                    do {
+                        try Self.writeProgressSnapshot(progress)
+                    } catch {
+                        outcome.progressFailed = true
+                        CTLog.general.error("播放进度落盘失败: \(CTLog.sanitize(error.localizedDescription))")
                     }
                 }
                 if let recent {
@@ -268,8 +327,9 @@ public final class PersistenceStore: Sendable {
             // 写出失败必须把取走的快照补回来：上面已经把它从 pending 摘走了，
             // 不补就等于永久丢掉这一轮。两条链路各自独立，一条失败不能连坐另一条；
             // 期间若有更新的一轮进来（pending 非空），保留新的那份。
-            if outcome.queueFailed, pendingQueue == nil { pendingQueue = queue }
-            if outcome.recentFailed, pendingRecent == nil { pendingRecent = recent }
+            if outcome.queueFailed, queueRevision == takenQueueRevision { pendingQueue = queue }
+            if outcome.recentFailed, recentRevision == takenRecentRevision { pendingRecent = recent }
+            // 进度失败不补：几秒后就有更新的一份
             if outcome.queueFailed || outcome.recentFailed {
                 consecutiveWriteFailures += 1
                 // 磁盘满时不能无限重试（每次都是真 I/O）。停手之后，
@@ -292,6 +352,13 @@ public final class PersistenceStore: Sendable {
                 return
             }
             try data.write(to: PersistenceStore.shared.queueFileURL, options: [.atomic])
+            // 新快照自带最新进度，旧的进度文件不能再覆盖它
+            try? FileManager.default.removeItem(at: PersistenceStore.shared.progressFileURL)
+        }
+
+        private static func writeProgressSnapshot(_ progress: PersistedProgress) throws {
+            let data = try PersistenceStore.makeJSONEncoder().encode(progress)
+            try data.write(to: PersistenceStore.shared.progressFileURL, options: [.atomic])
         }
 
         /// 最近播放与设置同源，仍写 UserDefaults，保持与 `loadRecentSongs` 的读取路径一致
@@ -310,6 +377,10 @@ public final class PersistenceStore: Sendable {
     /// 供后台写入器在非隔离上下文中使用（URL 是不可变值，读取本身线程安全）
     fileprivate var queueFileURL: URL {
         storageURL.appendingPathComponent("queue.json")
+    }
+
+    fileprivate var progressFileURL: URL {
+        storageURL.appendingPathComponent("playback-progress.json")
     }
 
     fileprivate func settingKey(for key: String) -> String {

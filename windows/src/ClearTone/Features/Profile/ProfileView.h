@@ -78,6 +78,7 @@ private:
     std::optional<QString> m_myCommentsError;
 
     quint64 m_loadToken = 0;
+    quint64 m_recordsToken = 0;
     bool m_isAttached = false;
     QString m_lastDataContextKey;
     bool m_lastCanWrite = false;

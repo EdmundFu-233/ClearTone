@@ -102,7 +102,12 @@ public:
     QueueItem* handleEnded();
 
 private:
+    void consumePlayNext();
+    std::optional<int> takePlayNextIndex();
+
     ShuffleHistory m_shuffleHistory;
+    /// 「下一首播放」点名的条目，最近点的排最前。随机模式抽签前优先取它。
+    QList<QUuid> m_playNextIDs;
 };
 
 struct PersistedQueue {

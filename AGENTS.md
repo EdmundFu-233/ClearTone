@@ -51,6 +51,7 @@ xcodebuild -project ClearTone.xcodeproj -target ClearTone -configuration Debug b
 - 仅监听 127.0.0.1
 - 每次启动随机端口（21000-29000）
 - 每次启动随机 UUID token，通过 X-CT-Token header 校验
+- macOS 健康检查不发 token：带随机 `X-CT-Nonce`，核对 HMAC-SHA256(token, nonce)，避免把 token 交给占用端口的其他进程（Windows 的 Rust 辅助进程仍是 token 校验）
 - 网易云 Cookie 通过 X-CT-Cookie header 注入，不出现在 URL 中
 - 主应用退出时自动跟随退出（父进程监控）
 - 健康检查失败自动重启
@@ -211,7 +212,7 @@ xcodebuild -project ClearTone.xcodeproj -target ClearToneTests -configuration De
 签名阶段会报 "resource fork, Finder information, or similar detritus not allowed"，
 用 `xattr -cr` 清掉再 ad-hoc 签一次即可（`run-tests.sh` 已经做了）。
 
-当前覆盖（以 `./scripts/run-tests.sh` 输出为准；**2026-12-11 本轮 666 项，0 失败**，全部离线可跑）：
+当前覆盖（以 `./scripts/run-tests.sh` 输出为准；**2026-12-24 本轮 691 项，0 失败**，全部离线可跑）：
 
 | 关注点 | 测试 |
 |---|---|
@@ -230,6 +231,7 @@ xcodebuild -project ClearTone.xcodeproj -target ClearToneTests -configuration De
 | 缓存 / 频谱 | **AudioCacheManagerPolicyTests**（容量 LRU、代次防复活、临时文件、正在播放保护、**128kbps 目标码率**、**7 天保留期限**：`cachedAt` 而非 `lastAccessedAt` 计时、时钟回拨不误清、**`isCacheFile` 跟随平台扩展名**：写死 `.caf` 会让 iOS 每次启动清空整个索引且 LRU 失效）/ **AudioCacheManagerFileTests**（注入临时目录跑真实实现的索引/文件一致性：缺文件剔除索引防容量虚高、**删除失败保留索引**防孤儿文件下次启动拿到新 7 天租约、**`clearAll` 后同曲重入队的「缓存中」标记不被旧任务抹掉**——否则同歌重复下载两遍）/ ResponseCacheLimitsTests / SpectrumProcessorTests |
 | **歌单曲目缓存** | **PlaylistTrackCachePolicyTests**（三档新鲜度：可信窗口内直接用 / 超窗先渲染再静默校准 / 过期整页重载；边界与时钟回拨）。macOS 歌单详情原先 10 分钟内完全不校验，旧清单会一直显示；校准整体替换避免列表先缩后长。iOS 下拉刷新走 `forceRefresh` 绕过响应缓存，否则 300 秒内手势是空操作 |
 | **渲染背压** | **InFlightGateTests**（占位/归还严格配对、**并发计数恰好停在上限**、`release` 不下穿 0）。`AmbientBackgroundRenderer` 需要 MTLDevice + `Bundle.main` shader 且被 `project.yml` 排除，判定逻辑必须抽成 `Rendering/InFlightGate.swift` 才测得到 |
+| **审查回归** | **ReviewRegressionTests**（YRC 真实格式、随机模式的「下一首播放」、带 ID 的返回栈、收藏加载与写入竞态、私人 FM 自动续拉、曲库在硬盘未挂载时不丢、辅助进程端口冲突等）。Windows 对应 `windows/tests/tst_review_regressions.cpp`，其中关窗后迟到响应的用例配合 `-fsanitize=address` 构建最灵敏 |
 | **持久化** | **PersistenceWriterTests**（只排队列也落盘、只排 recent 也落盘、**NaN 快照样写出**、**单个 NaN 字段不连累整份 `AppSettings`**、写出失败回补 pending 并限次自动重试；`writePending` 靠 `writeInFlight` 门闩串行化——原先 actor 在 await 处可重入，两次落盘并发 rename 到同一路径，旧快照可能后到覆盖新快照） |
 | 菜单命令 | PlaybackCommandTests（播放模式轮转、相对 seek 不越界）/ **SidebarShortcutsTests**（⌘1…⌘0 映射；**第 10 项不得 `Character("10")`**、越界返回 nil） |
 | **网络安全加固** | **RedirectGuardTests**（带 Cookie / X-CT-Token 的请求拒绝跨源重定向、拒绝 HTTPS 降级、拒绝 `music.163.com.evil.example` 这类后缀伪装）/ **HelperProcessHardeningTests**（辅助进程环境只保留白名单、丢弃 `NODE_OPTIONS` / `NODE_TLS_REJECT_UNAUTHORIZED` / `DYLD_*` / `LD_PRELOAD`；日志文件与轮转文件固定 0600）/ CoverImageDecoderTests（ImageIO 解码前的格式白名单与尺寸上限） |

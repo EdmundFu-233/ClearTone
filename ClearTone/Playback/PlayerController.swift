@@ -733,6 +733,7 @@ public final class PlayerController: ObservableObject {
         interruptionShouldResume = false
         #endif
         pendingAutoplay = false
+        cancelCacheDownload(allowRetry: true)
         cancelRecoveryWork()
         player?.pause()
         // 保留失败原因与重建标记，下一次恢复从同曲重新取源。
@@ -811,8 +812,10 @@ public final class PlayerController: ObservableObject {
         player?.defaultRate = playbackRate
         player?.play()
         if sourceURL?.isFileURL == false { startStallWatch() }
-        if let songID = playbackState.songID {
-            playbackState = .playing(songID: songID)
+        // 不能取 `playbackState.songID`：队列播完后状态是 `.idle`，用户拖回去再点播放时
+        // 它是 nil，声音出来了界面却还显示「播放」，切换键也暂停不了。
+        if let song = currentSong {
+            playbackState = .playing(songID: song.id)
         }
         updateNowPlayingPlaybackState()
     }
@@ -896,7 +899,7 @@ public final class PlayerController: ObservableObject {
         let generation = currentGeneration
         seekTask?.cancel()
         cancelStallWatch()
-        cancelCacheDownload()
+        cancelCacheDownload(allowRetry: true)
         seekTask = Task { [weak self] in
             guard let self else { return }
             // 必须在**提交 seek 之前**就放弃：`Task.cancel()` 撤不回已交给
@@ -1141,6 +1144,12 @@ public final class PlayerController: ObservableObject {
         if let nextItem = queue.handleEnded() {
             play(song: nextItem.song)
         } else {
+            // 最后一次时间回调可能停在结尾前一小段；补到结尾，
+            // 再点播放才会判定为「已播完，从头来」，而不是在结尾处空放。
+            if duration > 0 {
+                currentTime = duration
+                timePublisher.send(duration)
+            }
             playbackState = .idle
             updateNowPlayingPlaybackState()
         }
@@ -1276,8 +1285,17 @@ public final class PlayerController: ObservableObject {
         attemptedCacheDownload = cacheJob != nil
     }
 
-    private func cancelCacheDownload() {
-        if let cacheJob { audioCache.cancelCacheJob(cacheJob) }
+    /// - Parameter allowRetry: 暂停/拖动这类用户操作打断的下载，继续播放后应当重来；
+    ///   网络或播放出错时不重来，免得在坏网络上反复下载同一首。
+    private func cancelCacheDownload(allowRetry: Bool = false) {
+        if let cacheJob {
+            if allowRetry, let song = currentSong, let url = sourceURL, !url.isFileURL,
+               audioCache.cachingSongIDs.contains(song.id) {
+                cacheCandidate = url
+                attemptedCacheDownload = false
+            }
+            audioCache.cancelCacheJob(cacheJob)
+        }
         cacheJob = nil
         cachePlaybackStart = nil
     }
@@ -1310,8 +1328,11 @@ public final class PlayerController: ObservableObject {
     /// 播放进度节流保存（时间观察者高频调用，间隔内至多落盘一次）
     private func persistProgressThrottled() {
         let now = Date()
-        guard now.timeIntervalSince(lastProgressSaveAt) >= progressSaveInterval else { return }
-        persistState(structureChanged: false)
+        guard now.timeIntervalSince(lastProgressSaveAt) >= progressSaveInterval,
+              let item = queue.currentItem else { return }
+        lastProgressSaveAt = now
+        let progress = PersistenceStore.PersistedProgress(itemID: item.id, currentTime: currentTime)
+        Task { await PersistenceStore.PersistenceWriter.shared.schedule(progress: progress) }
     }
 
     /// 立即保存最新状态（退出、显式边界）

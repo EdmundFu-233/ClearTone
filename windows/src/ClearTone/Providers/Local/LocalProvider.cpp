@@ -316,10 +316,7 @@ Task<QList<Song>> LocalProvider::importFiles(const QStringList& paths, Cancellat
         std::optional<Song> song = co_await parseMetadataTask(*fullPath, ct);
         if (song) songs.append(*song);
     }
-    {
-        std::lock_guard<std::mutex> lock(m_gate);
-        m_importedSongs += songs;
-    }
+    merge(songs);
     persistLibrary();
     co_return songs;
 }
@@ -343,10 +340,7 @@ Task<QList<Song>> LocalProvider::scanDirectory(const QString& directory, Cancell
         std::optional<Song> song = co_await parseMetadataTask(*fullPath, ct);
         if (song) songs.append(*song);
     }
-    {
-        std::lock_guard<std::mutex> lock(m_gate);
-        m_importedSongs += songs;
-    }
+    merge(songs);
     persistLibrary();
     co_return songs;
 }
@@ -357,39 +351,66 @@ QList<Song> LocalProvider::allSongs() const
     return m_importedSongs;
 }
 
-Task<QList<Song>> LocalProvider::restoreLibrary(CancellationToken ct)
+void LocalProvider::ensurePendingLoaded()
 {
-    {
-        std::lock_guard<std::mutex> lock(m_gate);
-        if (!m_importedSongs.isEmpty()) co_return m_importedSongs;
-    }
-
-    const QStringList paths = PersistenceStore::shared().loadLocalLibrary();
-    QList<Song> songs;
-    for (const QString& path : paths) {
-        if (ct.isCancellationRequested()) throw MusicException::cancelled();
-        if (!QFile::exists(path)) continue;
-        std::optional<Song> song = co_await parseMetadataTask(path, ct);
-        if (song) songs.append(*song);
-    }
-
-    QList<Song> result;
-    {
-        std::lock_guard<std::mutex> lock(m_gate);
-        if (m_importedSongs.isEmpty()) m_importedSongs = songs;
-        result = m_importedSongs;
-    }
-    co_return result;
+    std::lock_guard<std::mutex> lock(m_gate);
+    if (m_pendingLoaded) return;
+    m_pendingLoaded = true;
+    m_pendingPaths = PersistenceStore::shared().loadLocalLibrary();
 }
 
-void LocalProvider::persistLibrary() const
+/// 按路径去重合并。解析元数据要挂起，期间可能有另一次导入先写进来。
+void LocalProvider::merge(const QList<Song>& songs)
 {
+    ensurePendingLoaded();
+    std::lock_guard<std::mutex> lock(m_gate);
+    QSet<QString> known;
+    for (const Song& song : std::as_const(m_importedSongs)) {
+        if (song.localFileURL) known.insert(dedupKey(*song.localFileURL));
+    }
+    for (const Song& song : songs) {
+        if (!song.localFileURL) continue;
+        const QString key = dedupKey(*song.localFileURL);
+        if (known.contains(key)) continue;
+        known.insert(key);
+        m_importedSongs.append(song);
+    }
+    m_pendingPaths.removeIf([&](const QString& path) { return known.contains(dedupKey(path)); });
+}
+
+/// 从磁盘恢复曲库；之后再调用时，会补回先前读不到、现在又出现的文件。
+Task<QList<Song>> LocalProvider::restoreLibrary(CancellationToken ct)
+{
+    ensurePendingLoaded();
+    const QStringList paths = m_pendingPaths;
+    for (const QString& path : paths) {
+        if (ct.isCancellationRequested()) throw MusicException::cancelled();
+        if (!m_pendingPaths.contains(path) || m_unreadable.contains(path)) continue;
+        if (!QFile::exists(path)) {
+            // 目录还在而文件没了，才是真的被删掉；目录也不在多半是硬盘没挂载，要留着
+            if (QFileInfo(path).absoluteDir().exists()) m_pendingPaths.removeAll(path);
+            continue;
+        }
+        const std::optional<Song> song = co_await parseMetadataTask(path, ct);
+        if (song) {
+            merge({*song});
+        } else if (!ct.isCancellationRequested()) {
+            m_unreadable.insert(path);
+        }
+    }
+    co_return allSongs();
+}
+
+void LocalProvider::persistLibrary()
+{
+    ensurePendingLoaded();
     QStringList paths;
     {
         std::lock_guard<std::mutex> lock(m_gate);
-        for (const Song& song : m_importedSongs) {
+        for (const Song& song : std::as_const(m_importedSongs)) {
             if (song.localFileURL) paths.append(*song.localFileURL);
         }
+        paths += m_pendingPaths;
     }
     PersistenceStore::shared().saveLocalLibrary(paths);
 }

@@ -23,7 +23,10 @@ mkdir -p "$RUNTIME_DIR/api"
 
 # 1. 下载 Node.js
 NODE_URL="https://nodejs.org/dist/v$NODE_VERSION/node-v$NODE_VERSION-darwin-$NODE_ARCH.tar.gz"
-NODE_TARBALL="/tmp/node-v$NODE_VERSION-darwin-$NODE_ARCH.tar.gz"
+# 用私有临时目录：固定的 /tmp 路径在校验之后、复制之前可能被本机其他用户换掉
+WORK_DIR="$(mktemp -d)"
+trap 'rm -rf "$WORK_DIR"' EXIT
+NODE_TARBALL="$WORK_DIR/node.tar.gz"
 
 # 已存在的二进制也要校验版本：否则升级脚本里的 NODE_VERSION 只会影响
 # 全新 clone，开发机上永远停留在首次安装的旧版本（包括已知漏洞版本）。
@@ -34,11 +37,9 @@ if [ ! -x "$RUNTIME_DIR/bin/node" ] \
     echo "校验 SHA256..."
     echo "$NODE_SHA256  $NODE_TARBALL" | shasum -a 256 -c -
     echo "解压 Node.js..."
-    tar -xzf "$NODE_TARBALL" -C /tmp/
-    cp "/tmp/node-v$NODE_VERSION-darwin-$NODE_ARCH/bin/node" "$RUNTIME_DIR/bin/"
+    tar -xzf "$NODE_TARBALL" -C "$WORK_DIR"
+    cp "$WORK_DIR/node-v$NODE_VERSION-darwin-$NODE_ARCH/bin/node" "$RUNTIME_DIR/bin/"
     chmod +x "$RUNTIME_DIR/bin/node"
-    rm -rf "/tmp/node-v$NODE_VERSION-darwin-$NODE_ARCH"
-    rm "$NODE_TARBALL"
     echo "Node.js 已安装到 $RUNTIME_DIR/bin/node"
 else
     echo "Node.js v$NODE_VERSION 已存在，跳过下载"
@@ -50,20 +51,14 @@ if [ "$INSTALLED_NODE_VERSION" != "v$NODE_VERSION" ]; then
     exit 1
 fi
 
-# 2. 取得 NeteaseCloudMusicApiEnhanced 的业务代码
-API_DIR="/tmp/api-enhanced"
-if [ ! -f "$RUNTIME_DIR/api/app.js" ]; then
-    echo "克隆 NeteaseCloudMusicApiEnhanced..."
-    if [ -d "$API_DIR" ]; then
-        rm -rf "$API_DIR"
-    fi
-    git clone --depth 1 https://github.com/NeteaseCloudMusicApiEnhanced/api-enhanced.git "$API_DIR"
-    echo "复制到 runtime 目录..."
-    cp -r "$API_DIR"/* "$RUNTIME_DIR/api/"
-    echo "清理..."
-    rm -rf "$API_DIR"
-else
-    echo "API 已存在，跳过下载"
+# 2. 确认 NeteaseCloudMusicApiEnhanced 的业务代码在位
+#
+# api/ 是入库的，而且带有本项目的改动（鉴权、Cookie 注入、缓存隔离等）。
+# 缺失说明检出不完整；不能去克隆上游最新版顶替 —— 那会丢掉 token 校验。
+if [ ! -f "$RUNTIME_DIR/api/app.js" ] || [ ! -f "$RUNTIME_DIR/api/server.js" ]; then
+    echo "错误：$RUNTIME_DIR/api 不完整。请恢复仓库文件：" >&2
+    echo "  git checkout -- ClearTone/Resources/HelperRuntime/api" >&2
+    exit 1
 fi
 
 # 2b. 安装依赖。**必须与上面那步解耦。**
@@ -80,25 +75,6 @@ fi
 echo "安装 API 依赖（npm ci）..."
 cd "$RUNTIME_DIR/api"
 npm ci --omit=dev --ignore-scripts
-
-# 3. 添加健康检查端点
-cat > "$RUNTIME_DIR/api/ct_health.js" << 'EOF'
-// 健康检查中间件，由主应用注入
-// 在 app.js 之前加载或作为插件
-module.exports = function(req, res, next) {
-    if (req.path === '/ct_health') {
-        const token = req.headers['x-ct-token'];
-        const expectedToken = process.env.CT_AUTH_TOKEN;
-        if (token && expectedToken && token === expectedToken) {
-            res.status(200).json({ status: 'ok', timestamp: Date.now() });
-        } else {
-            res.status(401).json({ error: 'unauthorized' });
-        }
-        return;
-    }
-    next();
-};
-EOF
 
 echo ""
 echo "=== 安装完成 ==="

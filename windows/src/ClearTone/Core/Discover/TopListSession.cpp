@@ -18,8 +18,15 @@ QString unknownUserMessage(const std::exception& error)
 
 TopListSession::TopListSession(IMusicSocialProvider* source) : m_source(source) {}
 
+TopListSession::~TopListSession()
+{
+    *m_alive = false;
+    if (m_cts) m_cts->cancel();
+}
+
 Task<void> TopListSession::loadAsync(CancellationToken ct)
 {
+    const auto alive = m_alive;
     m_token++;
     const int token = m_token;
     if (m_cts) m_cts->cancel();
@@ -31,11 +38,13 @@ Task<void> TopListSession::loadAsync(CancellationToken ct)
     if (m_source != nullptr) {
         try {
             QList<TopList> loaded = co_await m_source->fetchTopLists(pageToken);
+            if (!*alive) co_return;
             if (token == m_token && !pageToken.isCancellationRequested()) {
                 m_lists = std::move(loaded);
                 notifyChanged();
             }
         } catch (const MusicException& error) {
+            if (!*alive) co_return;
             if (!error.isCancelled() && token == m_token && !pageToken.isCancellationRequested()) {
                 m_errorMessage = error.userFacingMessage();
                 notifyChanged();
@@ -43,6 +52,7 @@ Task<void> TopListSession::loadAsync(CancellationToken ct)
                     QStringLiteral("加载榜单目录失败: %1").arg(CTLog::sanitize(error.message())));
             }
         } catch (const std::exception& error) {
+            if (!*alive) co_return;
             if (token == m_token && !pageToken.isCancellationRequested()) {
                 m_errorMessage = unknownUserMessage(error);
                 notifyChanged();

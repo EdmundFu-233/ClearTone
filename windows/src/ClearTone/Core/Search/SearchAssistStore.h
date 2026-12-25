@@ -25,6 +25,7 @@ class SearchAssistStore {
 public:
     explicit SearchAssistStore(
         ISearchAssistPersistence* persistence = nullptr, IMusicSocialProvider* source = nullptr);
+    ~SearchAssistStore();
 
     std::function<void()> onChanged;
 
@@ -47,7 +48,8 @@ private:
     static constexpr int historyLimit = 20;
 
     Task<void> debouncedFetchAsync(
-        QString keyword, int token, std::shared_ptr<CancellationTokenSource> cts);
+        QString keyword, int token, std::shared_ptr<CancellationTokenSource> cts,
+        std::shared_ptr<bool> alive);
     Task<void> fetchSuggestionsAsync(
         const QString& keyword, int token, std::shared_ptr<CancellationTokenSource> cts);
     void notifyChanged();
@@ -66,6 +68,8 @@ private:
     int m_suggestionToken = 0;
     std::shared_ptr<CancellationTokenSource> m_debounceCts;
     std::shared_ptr<CancellationTokenSource> m_suggestionsCts;
+    /// 协程挂起期间窗口可能已关闭，恢复后先看它再碰成员
+    std::shared_ptr<bool> m_alive = std::make_shared<bool>(true);
 };
 
 } // namespace ct

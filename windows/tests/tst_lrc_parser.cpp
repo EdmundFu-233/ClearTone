@@ -37,6 +37,7 @@ private slots:
     void testBinarySearchWithOffset();
     void testYRC();
     void testYRCMergesRomanization();
+    void testYRCRealFormat();
 };
 
 void LRCParserTests::testBasicLRC()
@@ -111,7 +112,7 @@ void LRCParserTests::testBinarySearchWithOffset()
 
 void LRCParserTests::testYRC()
 {
-    const QList<LyricLine> lines = LRCParser::parseYRC(QStringLiteral("[0,1000]我(0,200,0)们(200,300,0)"));
+    const QList<LyricLine> lines = LRCParser::parseYRC(QStringLiteral("[0,1000](0,200,0)我(200,300,0)们"));
     QCOMPARE(lines.size(), 1);
     QVERIFY(lines[0].words.has_value());
     QCOMPARE(lines[0].words->size(), 2);
@@ -120,13 +121,31 @@ void LRCParserTests::testYRC()
 
 void LRCParserTests::testYRCMergesRomanization()
 {
-    const QList<LyricLine> lines = LRCParser::parseYRC(QStringLiteral("[0,1000]我(0,200,0)们(200,300,0)"),
+    const QList<LyricLine> lines = LRCParser::parseYRC(QStringLiteral("[0,1000](0,200,0)我(200,300,0)们"),
         QStringLiteral("[00:00.00]We"), QStringLiteral("[00:00.00]wo men"));
     QCOMPARE(lines.size(), 1);
     QVERIFY(lines[0].translation.has_value());
     QCOMPARE(*lines[0].translation, QStringLiteral("We"));
     QVERIFY(lines[0].romanization.has_value());
     QCOMPARE(*lines[0].romanization, QStringLiteral("wo men"));
+}
+
+void LRCParserTests::testYRCRealFormat()
+{
+    // 取自上游文档的真实格式，外加 JSON 元数据行、带括号的字与百分秒精度的翻译
+    const QList<LyricLine> lines = LRCParser::parseYRC(
+        QStringLiteral("{\"t\":0,\"c\":[{\"tx\":\"作词: \"}]}\n"
+                       "[16210,3460](16210,670,0)还(16880,410,0)没(17290,300,0)(oh)\r\n[20005,10]无逐字"),
+        QStringLiteral("[00:16.21]Not yet\n[00:20.00]plain"));
+    QCOMPARE(lines.size(), 2);
+    QCOMPARE(lines[0].text, QStringLiteral("还没(oh)"));
+    QCOMPARE(lines[0].words->size(), 3);
+    QVERIFY(std::abs(lines[0].words->at(1).time - 16.88) < 1e-6);
+    QVERIFY(std::abs(lines[0].words->at(1).duration - 0.41) < 1e-6);
+    QCOMPARE(lines[0].translation.value_or(QString()), QStringLiteral("Not yet"));
+    QCOMPARE(lines[1].text, QStringLiteral("无逐字"));
+    QVERIFY(!lines[1].words.has_value());
+    QCOMPARE(lines[1].translation.value_or(QString()), QStringLiteral("plain"));
 }
 
 QTEST_MAIN(LRCParserTests)

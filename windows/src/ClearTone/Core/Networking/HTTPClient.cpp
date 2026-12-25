@@ -109,7 +109,9 @@ Awaitable<HTTPResponse> HTTPClient::send(HTTPRequest request, CancellationToken 
                 const auto error = reply->error();
                 if (headersOnly && !reply->isFinished()) reply->abort();
                 reply->deleteLater();
-                if (error != QNetworkReply::NoError && response.statusCode == 0) {
+                // 状态行是 2xx 但正文传到一半断了：不能把半截内容当成功结果（还会被缓存）
+                const bool truncated = !headersOnly && response.statusCode >= 200 && response.statusCode < 300;
+                if (error != QNetworkReply::NoError && (response.statusCode == 0 || truncated)) {
                     callback(Result<HTTPResponse>::failure(
                         mapReplyError(error, response.statusCode, helperBacked)));
                 } else {

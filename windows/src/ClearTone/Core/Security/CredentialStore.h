@@ -35,6 +35,8 @@ private:
 
     QString m_path;
     QHash<QString, QString> m_values;
+    /// 此刻解不开的条目原样保留，免得下次写入把它们抹掉
+    QHash<QString, QString> m_undecodable;
     bool m_loaded = false;
 };
 

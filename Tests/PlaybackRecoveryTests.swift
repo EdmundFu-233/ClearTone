@@ -146,7 +146,8 @@ final class PlaybackRecoveryTests: XCTestCase {
         try await wait { await self.clock.delays.contains(.seconds(1)) }
         await clock.release(.seconds(1))
         try await wait { self.player.playbackState.isPlaying }
-        XCTAssertGreaterThanOrEqual(player.currentTime, position)
+        // 恢复位置经 CMTime(timescale: 600) 取整，会比记录值小不到 1/600 秒
+        XCTAssertGreaterThanOrEqual(player.currentTime, position - 1.0 / 600)
         XCTAssertEqual(player.queue.currentIndex, 0)
         let requests = await provider.requests
         XCTAssertEqual(requests.map(\.forceRefresh), [false, true])

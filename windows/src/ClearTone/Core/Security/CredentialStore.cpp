@@ -8,6 +8,7 @@
 #include <QFileInfo>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QSaveFile>
 
 #ifdef Q_OS_WIN
 #include <windows.h>
@@ -54,13 +55,15 @@ void CredentialStore::save(const QString& value, CredentialKey key)
 {
     ensureLoaded();
     m_values[nameOf(key)] = value;
+    m_undecodable.remove(nameOf(key));
     persist();
 }
 
 void CredentialStore::remove(CredentialKey key)
 {
     ensureLoaded();
-    if (m_values.remove(nameOf(key)) > 0) persist();
+    const bool undecodable = m_undecodable.remove(nameOf(key)) > 0;
+    if (m_values.remove(nameOf(key)) > 0 || undecodable) persist();
 }
 
 bool CredentialStore::has(CredentialKey key)
@@ -72,47 +75,60 @@ bool CredentialStore::has(CredentialKey key)
 void CredentialStore::ensureLoaded()
 {
     if (m_loaded) return;
-    m_loaded = true;
     QFile file(m_path);
-    if (!file.exists()) return;
+    if (!file.exists()) {
+        m_loaded = true;
+        return;
+    }
+    // 文件在却打不开：下次再读，期间不落盘，免得盖掉已保存的登录态
     if (!file.open(QIODevice::ReadOnly)) return;
-    const QJsonDocument document = QJsonDocument::fromJson(file.readAll());
+    const QByteArray raw = file.readAll();
+    if (file.error() != QFileDevice::NoError) return;
+    m_loaded = true;
+    const QJsonDocument document = QJsonDocument::fromJson(raw);
     if (!document.isObject()) return;
     const QJsonObject values = document.object().value(QStringLiteral("values")).toObject();
     for (auto iterator = values.constBegin(); iterator != values.constEnd(); ++iterator) {
         if (!iterator.value().isString()) continue;
         const auto decoded = unprotect(iterator.value().toString());
-        if (decoded) m_values[iterator.key()] = *decoded;
+        if (!decoded) {
+            m_undecodable[iterator.key()] = iterator.value().toString();
+        } else if (!m_values.contains(iterator.key())) {
+            m_values[iterator.key()] = *decoded;
+        }
     }
 }
 
 void CredentialStore::persist()
 {
+    if (!m_loaded) {
+        CTLog::security().warn(QStringLiteral("凭据文件暂时无法读取，跳过写入"));
+        return;
+    }
     QDir().mkpath(QFileInfo(m_path).absolutePath());
     QJsonObject payload;
     for (auto iterator = m_values.constBegin(); iterator != m_values.constEnd(); ++iterator) {
         payload[iterator.key()] = protect(iterator.value());
     }
+    for (auto iterator = m_undecodable.constBegin(); iterator != m_undecodable.constEnd(); ++iterator) {
+        payload[iterator.key()] = iterator.value();
+    }
     QJsonObject root;
     root[QStringLiteral("values")] = payload;
 
     const QByteArray data = QJsonDocument(root).toJson(QJsonDocument::Compact);
-    const QString temporary = m_path + QStringLiteral(".tmp");
-    QFile file(temporary);
+    // 写临时文件再原子替换：中途失败时旧凭据还在
+    QSaveFile file(m_path);
     if (!file.open(QIODevice::WriteOnly)) {
         CTLog::security().warn(QStringLiteral("写入凭据失败：无法写入临时文件"));
         return;
     }
-    file.write(data);
-    file.close();
-    QFile::remove(m_path);
-    if (!QFile::rename(temporary, m_path)) {
-        CTLog::security().warn(QStringLiteral("写入凭据失败：无法替换凭据文件"));
-        return;
-    }
 #ifndef Q_OS_WIN
-    QFile::setPermissions(m_path, QFile::ReadOwner | QFile::WriteOwner);
+    file.setPermissions(QFile::ReadOwner | QFile::WriteOwner);
 #endif
+    if (file.write(data) != data.size() || !file.commit()) {
+        CTLog::security().warn(QStringLiteral("写入凭据失败：无法替换凭据文件"));
+    }
 }
 
 QString CredentialStore::protect(const QString& value)

@@ -7,6 +7,9 @@ on:
   pull_request:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 concurrency:
   group: windows-${{ github.ref }}
   cancel-in-progress: true
@@ -19,7 +22,7 @@ jobs:
   test:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: 安装 Qt（${{ env.QT_VERSION }} MinGW 13.1）
         shell: pwsh
@@ -40,12 +43,16 @@ jobs:
             throw '缺少 Qt Test 模块，无法注册离线测试'
           }
 
-      - name: Rust GNU helper tests and build
-        shell: pwsh
-        run: |
-          rustup target add x86_64-pc-windows-gnu
-          cargo test --manifest-path windows/helper/Cargo.toml --locked --target x86_64-pc-windows-gnu
-          cargo build --manifest-path windows/helper/Cargo.toml --release --locked --target x86_64-pc-windows-gnu
+      # 分成独立步骤：pwsh 多行脚本只看最后一条命令的退出码，
+      # 写在一起时单测失败会被随后成功的 build 盖过去。
+      - name: Rust GNU target
+        run: rustup target add x86_64-pc-windows-gnu
+
+      - name: Rust helper 单测
+        run: cargo test --manifest-path windows/helper/Cargo.toml --locked --target x86_64-pc-windows-gnu
+
+      - name: Rust helper 构建
+        run: cargo build --manifest-path windows/helper/Cargo.toml --release --locked --target x86_64-pc-windows-gnu
 
       - name: CMake 配置
         shell: pwsh
@@ -103,7 +110,7 @@ jobs:
     needs: test
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: 安装 Qt（${{ env.QT_VERSION }} MinGW 13.1）
         shell: pwsh
@@ -147,7 +154,7 @@ jobs:
             Select-Object -ExpandProperty FullName | ForEach-Object { Write-Host $_ }
 
       - name: 上传产物
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: ClearTone-win-x64
           path: windows/publish/ClearTone-win-x64.zip
@@ -159,7 +166,7 @@ jobs:
     needs: test
     runs-on: windows-2022
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: 安装同版本 Qt MSVC x64 主机与 ARM64 目标 kit
         shell: pwsh
@@ -189,7 +196,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'ARM64 打包失败' }
 
       - name: 上传 ARM64 产物
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: ClearTone-win-arm64
           path: windows/publish/ClearTone-win-arm64.zip
@@ -199,7 +206,7 @@ jobs:
     needs: package-arm64
     runs-on: windows-11-arm
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: ClearTone-win-arm64
           path: artifact
@@ -227,9 +234,9 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           path: artifacts
           merge-multiple: true

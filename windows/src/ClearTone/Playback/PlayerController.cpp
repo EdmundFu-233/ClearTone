@@ -580,7 +580,14 @@ void PlayerController::resume()
         beginRestoredPlayback(true);
         return;
     }
-    if (m_duration > 0 && m_currentTime >= std::max(m_duration - 0.5, 0.0)) {
+    // 整个队列播完后引擎停在结束态，只能重新加载；用户拖回过的位置要保留
+    const bool atEnd = m_duration > 0 && m_currentTime >= std::max(m_duration - 0.5, 0.0);
+    if (m_playbackState.kind == PlaybackState::Kind::Idle && !atEnd) {
+        resetRecovery();
+        beginPlay(*m_currentSong, m_currentTime > 0 ? std::optional<double>(m_currentTime) : std::nullopt, true);
+        return;
+    }
+    if (atEnd) {
         resetRecovery();
         beginPlay(*m_currentSong, std::nullopt, true);
         return;
@@ -652,7 +659,8 @@ void PlayerController::next()
 
 void PlayerController::previous()
 {
-    if (m_hasActiveMedia && m_currentTime > 3) {
+    // 已播完（Idle）时「回到开头」不会出声，应直接切到前一首
+    if (m_hasActiveMedia && m_playbackState.kind != PlaybackState::Kind::Idle && m_currentTime > 3) {
         seek(0);
         return;
     }
@@ -677,6 +685,7 @@ void PlayerController::commitSeek(double time)
     cancelStallWatch();
     m_isUserSeeking = true;
     setCurrentTime(time);
+    m_lastPlaybackPosition = std::max(0.0, time); // 出错重试、换音质都从这里接着播
     if (timeUpdated) timeUpdated(time);
     m_seekToken += 1;
     if (m_engine && m_engineStarted && m_hasActiveMedia) {
@@ -987,6 +996,11 @@ void PlayerController::handleTrackEnded()
         notifyQueueChanged();
         playSong(item->song);
     } else {
+        // 最后一次时间回调可能停在结尾前一小段，补到结尾才会判定为「已播完，从头来」
+        if (m_duration > 0) {
+            setCurrentTime(m_duration);
+            if (timeUpdated) timeUpdated(m_duration);
+        }
         setPlaybackState(makeState(PlaybackState::Kind::Idle));
         updateNowPlayingPlaybackState();
     }

@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 /// 管理内置的 Node.js 辅助进程，运行 NeteaseCloudMusicApiEnhanced
@@ -78,8 +79,38 @@ public final class HelperProcessManager: ObservableObject {
             throw MusicError.helperProcessUnavailable
         }
 
+        // 2-4. 端口被抢占时进程会立刻退出，换个端口再来，不必让用户手动重试
+        for attempt in 1...Self.maxLaunchAttempts {
+            do {
+                try await launch(nodeBinary: nodeBinary, apiScript: apiScript, runtimeDir: runtimeDir)
+                return
+            } catch LaunchFailure.exitedEarly where attempt < Self.maxLaunchAttempts {
+                CTLog.helper.warning("辅助进程启动后立即退出，换端口重试（第 \(attempt) 次）")
+                state = .starting
+            } catch LaunchFailure.exitedEarly {
+                let msg = "本地服务启动后立即退出，请查看 helper.log"
+                state = .failed(msg)
+                lastError = msg
+                throw MusicError.helperProcessUnavailable
+            }
+        }
+    }
+
+    private static let maxLaunchAttempts = 3
+
+    private enum LaunchFailure: Error {
+        /// 进程在就绪之前就退出了（端口冲突、脚本加载失败）
+        case exitedEarly
+    }
+
+    private func launch(nodeBinary: URL, apiScript: URL, runtimeDir: URL) async throws {
         // 2. 随机端口与 token
-        port = Int.random(in: 21000...29000)
+        guard let freePort = Self.pickAvailablePort() else {
+            state = .failed("没有可用的本地端口")
+            lastError = "没有可用的本地端口"
+            throw MusicError.helperProcessUnavailable
+        }
+        port = freePort
         authToken = UUID().uuidString
 
         // 3. 启动进程
@@ -106,7 +137,8 @@ public final class HelperProcessManager: ObservableObject {
         proc.terminationHandler = { [weak self] process in
             Task { @MainActor in
                 guard let self = self else { return }
-                if self.process == process {
+                // 启动阶段的退出由 `waitForHealthy` 发现并处理，这里只管运行中的意外退出
+                if self.process == process, case .running = self.state {
                     CTLog.helper.warning("辅助进程意外退出，code: \(process.terminationStatus)")
                     self.state = .failed("辅助进程意外退出 (code \(process.terminationStatus))")
                     self.cleanup()
@@ -138,10 +170,13 @@ public final class HelperProcessManager: ObservableObject {
         // 弱网下三次重试可能明显超过旧 15 秒；这里区分“进程已起但远端初始化
         // 尚未完成”的超时，业务请求仍得到可重试的 helperProcessTimeout。
         do {
-            try await waitForHealthy(timeout: 45)
+            try await waitForHealthy(proc, timeout: 45)
             state = .running(port: port)
             CTLog.helper.info("辅助进程启动成功，端口 \(self.port)")
             startHealthMonitoring()
+        } catch let failure as LaunchFailure {
+            stopProcess()
+            throw failure
         } catch {
             stop()
             state = .failed("本地服务初始化超时")
@@ -251,10 +286,11 @@ public final class HelperProcessManager: ObservableObject {
         return devRuntimeDirectory
     }
 
-    private func waitForHealthy(timeout: TimeInterval) async throws {
+    private func waitForHealthy(_ proc: Process, timeout: TimeInterval) async throws {
         let deadline = Date().addingTimeInterval(timeout)
         while Date() < deadline {
             try Task.checkCancellation()
+            guard proc.isRunning else { throw LaunchFailure.exitedEarly }
             if let healthy = try? await performHealthCheck(), healthy { return }
             try await Task.sleep(for: .milliseconds(300))
         }
@@ -272,13 +308,52 @@ public final class HelperProcessManager: ObservableObject {
 
     private func checkPort(_ port: Int) async throws -> Bool {
         var request = URLRequest(url: URL(string: "http://127.0.0.1:\(port)/ct_health")!)
-        request.setValue(authToken, forHTTPHeaderField: "X-CT-Token")
+        // 只认「200」不够：端口可能被别的本机进程占着，随后 token 和登录 Cookie 就会
+        // 发给它。所以让对方证明自己知道 token，而探测请求里不带 token 本身。
+        let nonce = UUID().uuidString
+        request.setValue(nonce, forHTTPHeaderField: "X-CT-Nonce")
         request.timeoutInterval = 2
-        let (_, response) = try await Self.healthSession.data(for: request)
-        return (response as? HTTPURLResponse)?.statusCode == 200
+        let (data, response) = try await Self.healthSession.data(for: request)
+        guard (response as? HTTPURLResponse)?.statusCode == 200 else { return false }
+        return Self.isValidHealthProof(data, nonce: nonce, token: authToken)
     }
 
-    /// 健康检查请求带着 X-CT-Token；任何重定向都可能把它交给别的进程。
+    nonisolated static func isValidHealthProof(_ data: Data, nonce: String, token: String) -> Bool {
+        guard !token.isEmpty,
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let proof = json["proof"] as? String else { return false }
+        let expected = HMAC<SHA256>.authenticationCode(
+            for: Data(nonce.utf8), using: SymmetricKey(data: Data(token.utf8))
+        ).map { String(format: "%02x", $0) }.joined()
+        return proof == expected
+    }
+
+    /// 在 21000–29000 里挑一个当前能绑定的端口。
+    nonisolated static func pickAvailablePort(attempts: Int = 50) -> Int? {
+        for _ in 0..<attempts {
+            let candidate = Int.random(in: 21000...29000)
+            if canBind(port: candidate) { return candidate }
+        }
+        return nil
+    }
+
+    nonisolated static func canBind(port: Int) -> Bool {
+        let descriptor = socket(AF_INET, SOCK_STREAM, 0)
+        guard descriptor >= 0 else { return false }
+        defer { close(descriptor) }
+        var address = sockaddr_in()
+        address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        address.sin_family = sa_family_t(AF_INET)
+        address.sin_port = in_port_t(UInt16(port)).bigEndian
+        address.sin_addr.s_addr = inet_addr("127.0.0.1")
+        return withUnsafePointer(to: &address) { pointer in
+            pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                bind(descriptor, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) == 0
+            }
+        }
+    }
+
+    /// 健康检查不跟随重定向：答复必须来自这个端口本身。
     private static let healthSession: URLSession = {
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = 2

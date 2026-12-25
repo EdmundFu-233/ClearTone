@@ -225,22 +225,24 @@ void ProfileView::resetState()
 Task<void> ProfileView::loadRecordsAsync(quint64 token)
 {
     auto alive = m_alive;
+    // 「最近一周 / 所有时间」来回切时，先发的请求可能后到
+    const quint64 recordsToken = ++m_recordsToken;
     m_loadingRecords = m_records.isEmpty();
     m_recordsError.reset();
     render();
     try {
         const QList<ListenRecord> loaded =
             co_await socialProvider().fetchListenRecords(m_recordsWeekly, CancellationToken::none());
-        if (!*alive || m_loadToken != token) co_return;
+        if (!*alive || m_loadToken != token || m_recordsToken != recordsToken) co_return;
         m_records = loaded;
     } catch (const MusicException& error) {
-        if (!*alive || m_loadToken != token) co_return;
+        if (!*alive || m_loadToken != token || m_recordsToken != recordsToken) co_return;
         m_recordsError = error.userFacingMessage();
     } catch (const std::exception& error) {
-        if (!*alive || m_loadToken != token) co_return;
+        if (!*alive || m_loadToken != token || m_recordsToken != recordsToken) co_return;
         m_recordsError = unknownUserMessage(error);
     }
-    if (!*alive || m_loadToken != token) co_return;
+    if (!*alive || m_loadToken != token || m_recordsToken != recordsToken) co_return;
     m_loadingRecords = false;
     render();
     co_return;

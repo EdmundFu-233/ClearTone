@@ -223,6 +223,7 @@ void PlaylistDetailView::load()
     m_loadCts = std::make_shared<CancellationTokenSource>();
     m_streamCts = nullptr;
     m_isStreaming = false;
+    m_tracksComplete = false;
     const quint64 token = ++m_loadToken;
     m_playlistID = id;
     m_isLoading = true;
@@ -254,25 +255,19 @@ Task<void> PlaylistDetailView::loadAsync(quint64 token)
             m_detail = loaded;
             m_trackList->setSongs(loaded.tracks);
             m_isLoading = false;
+            m_tracksComplete = true; // 只有整张歌单拉完才会写入这份缓存
             render();
-            if (m_playAllPending) {
-                if (cached->size() >= loaded.totalTrackCount) {
-                    finishPendingPlayAll();
-                } else {
-                    m_playAllPending = false;
-                    AppState::shared().publishWriteError(MusicException::unknown(
-                        QStringLiteral("当前缓存曲目不完整，请重试播放全部")));
-                }
-            }
+            finishPendingPlayAll();
             co_return;
         }
 
         m_detail = loaded;
         m_trackList->setSongs(loaded.tracks);
         m_isLoading = false;
+        m_tracksComplete = loaded.totalTrackCount <= loaded.tracks.size();
         render();
 
-        if (loaded.totalTrackCount <= loaded.tracks.size() || loaded.totalTrackCount <= 0) {
+        if (m_tracksComplete) {
             finishPendingPlayAll();
             co_return;
         }
@@ -343,6 +338,7 @@ Task<void> PlaylistDetailView::streamAsync(QString playlistID, int totalCount, q
         co_await fetchRemainingAsync(playlistID, totalCount, token);
         co_return;
     }
+    m_tracksComplete = true;
     finishPendingPlayAll();
     renderHeader();
 }
@@ -395,6 +391,7 @@ Task<void> PlaylistDetailView::fetchRemainingAsync(QString playlistID, int total
         }
     }
     m_isStreaming = false;
+    m_tracksComplete = true;
     finishPendingPlayAll();
     renderHeader();
 }
@@ -496,7 +493,10 @@ QWidget* PlaylistDetailView::buildHeader()
     countLayout->setSpacing(CTSpacing::Sm);
     countLayout->addWidget(
         ui::secondaryLabel(QStringLiteral("%1 首歌曲").arg(detail.totalTrackCount)));
-    if (trackCount < detail.totalTrackCount) {
+    if (m_tracksComplete && trackCount < detail.totalTrackCount) {
+        countLayout->addWidget(ui::secondaryLabel(
+            QStringLiteral("%1 首暂不可用").arg(detail.totalTrackCount - trackCount)));
+    } else if (trackCount < detail.totalTrackCount) {
         auto* progress = new QProgressBar(countRow);
         progress->setRange(0, 0);
         progress->setTextVisible(false);
@@ -518,8 +518,8 @@ QWidget* PlaylistDetailView::buildHeader()
     auto* playAll = ui::accentButton(
         m_playAllPending ? QStringLiteral("正在准备全部曲目…") : QStringLiteral("播放全部"));
     playAll->setEnabled(!songs.isEmpty() && !m_playAllPending);
-    connect(playAll, &QPushButton::clicked, this, [this, songs, detail] {
-        if (songs.size() < detail.totalTrackCount || m_isStreaming) {
+    connect(playAll, &QPushButton::clicked, this, [this, songs] {
+        if (!m_tracksComplete) {
             if (m_playAllPending) return;
             m_playAllPending = true;
             m_pendingPlaylistID = m_playlistID;

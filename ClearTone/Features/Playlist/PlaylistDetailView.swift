@@ -23,6 +23,9 @@ struct PlaylistDetailView: View {
     @State private var playAllPending = false
     @State private var playAllError: String?
     @State private var isStreamingTracks = false
+    /// 清单是否已经拉完整。不能靠「已加载数 < 总数」判断：服务端会略去
+    /// 下架歌曲，实际曲目可能永远少于标称数量。
+    @State private var tracksComplete = false
     @State private var playAllQueueSnapshot: [UUID] = []
     @State private var loadingPlaylistID = ""
 
@@ -68,7 +71,7 @@ struct PlaylistDetailView: View {
                             Text("\(detail.totalTrackCount) 首歌曲")
                                 .font(CTTypography.caption)
                                 .foregroundStyle(CTColors.textSecondary(for: colorScheme))
-                            if tracks.count < detail.totalTrackCount {
+                            if !tracksComplete, tracks.count < detail.totalTrackCount {
                                 // 分页仍在并发补齐，先给出进度避免用户以为加载卡死
                                 ProgressView()
                                     .controlSize(.small)
@@ -82,7 +85,7 @@ struct PlaylistDetailView: View {
 
                         HStack(spacing: CTSpacing.md) {
                             Button {
-                                if tracks.count < detail.totalTrackCount || isStreamingTracks {
+                                if !tracksComplete || isStreamingTracks {
                                     guard !playAllPending else { return }
                                     playAllPending = true
                                     playAllError = nil
@@ -201,6 +204,12 @@ struct PlaylistDetailView: View {
         guard ok, loadToken == token else { return }
         // 写成功后作废旧分页：否则仍在途的批次会把刚移除的歌追加回来。
         loadToken = UUID()
+        // 曲目还没到齐：剩余分页已随旧代次作废，必须重新拉完整清单，
+        // 否则列表永远停在半截，等待中的「播放全部」也不会有结果。
+        guard tracksComplete, !playAllPending else {
+            await load()
+            return
+        }
         detail?.tracks.removeAll { ids.contains($0.id) }
         detail?.totalTrackCount = max(0, (detail?.totalTrackCount ?? 0) - ids.count)
     }
@@ -219,6 +228,7 @@ struct PlaylistDetailView: View {
         errorMessage = nil
         playAllError = nil
         isStreamingTracks = false
+        tracksComplete = false
         // 切歌单时先清空上一个歌单的内容，避免新旧混排
         detail = nil
 
@@ -233,7 +243,10 @@ struct PlaylistDetailView: View {
                 loaded.tracks = cached.songs
                 detail = loaded
                 isLoading = false
-                if cached.isFresh, cached.songs.count >= loaded.totalTrackCount {
+                // 整表缓存只在分页全部成功后才写入，所以它就是完整清单 ——
+                // 哪怕比 `totalTrackCount` 少几首（服务端会略去下架歌曲）。
+                tracksComplete = true
+                if cached.isFresh {
                     finishPendingPlayAll(cached.songs)
                 }
             } catch {
@@ -260,6 +273,7 @@ struct PlaylistDetailView: View {
             // 2. 其余分页并发拉取，边到边追加
             guard loaded.totalTrackCount > loaded.tracks.count,
                   loaded.totalTrackCount > 0 else {
+                tracksComplete = true
                 finishPendingPlayAll(loaded.tracks)
                 return
             }
@@ -285,6 +299,7 @@ struct PlaylistDetailView: View {
             }
             guard loadToken == token else { return }
             isStreamingTracks = false
+            tracksComplete = true
             finishPendingPlayAll(accumulated)
         } catch {
             guard loadToken == token else { return }
@@ -353,6 +368,7 @@ struct PlaylistDetailView: View {
             var updated = fresh
             updated.tracks = accumulated
             detail = updated
+            tracksComplete = true
             finishPendingPlayAll(accumulated)
         } catch {
             guard loadToken == token else { return }

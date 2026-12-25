@@ -76,7 +76,7 @@ final class LRCParserTests: XCTestCase {
     }
 
     func testYRC() {
-        let yrc = "[0,1000]我(0,200,0)们(200,300,0)"
+        let yrc = "[0,1000](0,200,0)我(200,300,0)们"
         let lines = LRCParser.parseYRC(yrc)
         XCTAssertEqual(lines.count, 1)
         XCTAssertEqual(lines[0].words?.count, 2)
@@ -86,12 +86,42 @@ final class LRCParserTests: XCTestCase {
     /// YRC 歌也要带上音译。原先 `parseYRC` 收下了 `romanization` 参数却从不读它，
     /// 于是有逐字时间轴的歌永远看不到音译，只有普通 LRC 能看到。
     func testYRCMergesRomanization() {
-        let yrc = "[0,1000]我(0,200,0)们(200,300,0)"
+        let yrc = "[0,1000](0,200,0)我(200,300,0)们"
         let trans = "[00:00.00]We"
         let roma = "[00:00.00]wo men"
         let lines = LRCParser.parseYRC(yrc, translation: trans, romanization: roma)
         XCTAssertEqual(lines.count, 1)
         XCTAssertEqual(lines[0].translation, "We")
         XCTAssertEqual(lines[0].romanization, "wo men")
+    }
+
+    /// 样例取自 `api/public/docs/home.md`：时间标签在字的**前面**。
+    /// 早先解析器和测试都按「字在前」写，测试一直绿，界面上却是 `16210,670,0)还没`。
+    func testYRCUpstreamFormat() {
+        let yrc = """
+        {"t":0,"c":[{"tx":"作曲: "},{"tx":"柳重言"}]}
+        [16210,3460](16210,670,0)还(16880,410,0)没(17290,500,0)好
+        [20000,900](20000,300,0)Hello (20300,300,0)(oh) (20600,300,0)[la]
+        """
+        let lines = LRCParser.parseYRC(yrc)
+        XCTAssertEqual(lines.map(\.text), ["还没好", "Hello (oh) [la]"])
+        XCTAssertEqual(lines[0].words?.map(\.text), ["还", "没", "好"])
+        XCTAssertEqual(lines[0].words?[1].time ?? 0, 16.88, accuracy: 0.0001)
+        XCTAssertEqual(lines[0].words?[1].duration ?? 0, 0.41, accuracy: 0.0001)
+    }
+
+    /// 两种格式各自做浮点运算，同一毫秒不能因为差一个 ulp 就丢翻译。
+    func testYRCTranslationMatchesEveryMillisecond() {
+        for ms in stride(from: 0, to: 600_000, by: 37) {
+            let stamp = String(format: "[%02d:%02d.%03d]", ms / 60000, ms / 1000 % 60, ms % 1000)
+            let lines = LRCParser.parseYRC("[\(ms),10](\(ms),10,0)字", translation: stamp + "word")
+            XCTAssertEqual(lines.first?.translation, "word", "ms=\(ms)")
+        }
+    }
+
+    func testTranslationToleratesCentisecondPrecisionOnly() {
+        let yrc = "[16217,10](16217,10,0)字"
+        XCTAssertEqual(LRCParser.parseYRC(yrc, translation: "[00:16.21]near").first?.translation, "near")
+        XCTAssertNil(LRCParser.parseYRC(yrc, translation: "[00:16.30]far").first?.translation)
     }
 }

@@ -38,6 +38,8 @@ final class AppStateLoginLoadTests: XCTestCase {
         /// 用来构造「A 的写请求还在途时 B 已经成功」这种并发时序。
         private let holdLikeIDs: Set<String>
         private let failLikeIDs: Set<String>
+        /// 写入成功的收藏，之后的读取会带上它们（与真实服务端一致）
+        private var savedLikes: [String] = []
         private var likeWaiters: [String: CheckedContinuation<Void, Never>] = [:]
         private var releasedLikeIDs: Set<String> = []
 
@@ -140,11 +142,11 @@ final class AppStateLoginLoadTests: XCTestCase {
                 failFirstLikedSongsFetch = false
                 throw MusicError.networkUnavailable
             }
-            return [Song(id: "s1", title: "歌", artists: [], source: .netease)]
+            return (savedLikes + ["s1"]).map { Song(id: $0, title: "歌", artists: [], source: .netease) }
         }
         func fetchLikedSongIDs() async throws -> [String] {
             likedIDCalls += 1
-            return ["s1"]
+            return savedLikes + ["s1"]
         }
         func likeSong(id: String, like: Bool) async throws {
             if holdLikeIDs.contains(id), !releasedLikeIDs.contains(id) {
@@ -153,6 +155,8 @@ final class AppStateLoginLoadTests: XCTestCase {
             if failLikeIDs.contains(id) {
                 throw MusicError.apiError(code: 524, message: "风控")
             }
+            savedLikes.removeAll { $0 == id }
+            if like { savedLikes.insert(id, at: 0) }
         }
         func fetchRecommendPlaylists() async throws -> [Playlist] { [] }
         func fetchDailyRecommendSongs() async throws -> [Song] { [] }

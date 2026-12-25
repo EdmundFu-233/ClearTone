@@ -30,65 +30,90 @@ public class AppState: ObservableObject {
     var pendingToolbarSearch: String?
     #endif
 
+    /// 返回栈里的一格：页面 + 当时打开的是哪一个。
+    ///
+    /// 只存 `Page` 的话，「专辑 A → 歌手 → 专辑 B」返回时看到的仍是专辑 B，
+    /// 因为各详情页的 id 是共用的一份。
+    private struct NavigationEntry: Equatable {
+        var page: Page
+        var playlistID: String?
+        var radioID: String?
+        var albumID: String?
+        var artistID: String?
+        var commentSong: Song?
+    }
+
     /// 导航历史栈（不含当前页）。详情页是从列表点进来的，
     /// 没有它就无法「返回」—— 之前的版本只有 currentPage，
     /// 进了专辑/歌手/歌单详情就再也回不去列表。
-    @Published private(set) var pageHistory: [Page] = []
+    @Published private var navigationHistory: [NavigationEntry] = []
+    var pageHistory: [Page] { navigationHistory.map(\.page) }
 
     /// 当前页的上一级。侧栏点选**替换**栈（用户是在换栏目，不是往下钻），
     /// 详情页导航**压栈**。
-    var canGoBack: Bool { !pageHistory.isEmpty }
+    var canGoBack: Bool { !navigationHistory.isEmpty }
+
+    /// 只记当前页自己用到的那个 id，避免把无关的选中项也还原回去
+    private var currentEntry: NavigationEntry {
+        var entry = NavigationEntry(page: currentPage)
+        switch currentPage {
+        case .playlistDetail: entry.playlistID = selectedPlaylistID
+        case .radioDetail: entry.radioID = selectedRadioID
+        case .albumDetail: entry.albumID = selectedAlbumID
+        case .artistDetail: entry.artistID = selectedArtistID
+        case .songComments: entry.commentSong = commentSong
+        default: break
+        }
+        return entry
+    }
+
+    private func show(_ entry: NavigationEntry) {
+        if let id = entry.playlistID { selectedPlaylistID = id }
+        if let id = entry.radioID { selectedRadioID = id }
+        if let id = entry.albumID { selectedAlbumID = id }
+        if let id = entry.artistID { selectedArtistID = id }
+        if let song = entry.commentSong { commentSong = song }
+        currentPage = entry.page
+    }
 
     func goBack() {
-        guard let previous = pageHistory.popLast() else { return }
-        currentPage = previous
+        guard let previous = navigationHistory.popLast() else { return }
+        show(previous)
     }
 
     /// 切换到某个顶级栏目：清空返回栈。
     /// 用户是在「换栏目」而不是「往下钻」，栈不该留着上一个栏目的路径。
     func switchToTopLevel(_ page: Page) {
-        pageHistory.removeAll()
+        navigationHistory.removeAll()
         currentPage = page
     }
 
-    /// 从列表进入详情：压栈，可返回
-    func navigateToDetail(_ page: Page) {
-        guard page != currentPage else { return }
-        // 连续压同一个详情页没有意义（用户反复点同一个卡片）
-        guard pageHistory.last != page else {
-            currentPage = page
-            return
-        }
-        pageHistory.append(currentPage)
-        currentPage = page
+    /// 进入详情：压栈，可返回。反复点同一个卡片不重复压栈。
+    private func navigate(to entry: NavigationEntry) {
+        let current = currentEntry
+        guard entry != current else { return }
+        navigationHistory.append(current)
+        show(entry)
     }
-
-    /// 从搜索/推荐结果跳转到另一个详情：栈里已有的详情要被替换掉，
-    /// 否则会出现「专辑 → 歌手 → 返回又回到专辑」的回环
 
     func openPlaylist(_ id: String) {
-        selectedPlaylistID = id
-        navigateToDetail(.playlistDetail)
+        navigate(to: NavigationEntry(page: .playlistDetail, playlistID: id))
     }
 
     func openRadio(_ id: String) {
-        selectedRadioID = id
-        navigateToDetail(.radioDetail)
+        navigate(to: NavigationEntry(page: .radioDetail, radioID: id))
     }
 
     func openAlbum(_ id: String) {
-        selectedAlbumID = id
-        navigateToDetail(.albumDetail)
+        navigate(to: NavigationEntry(page: .albumDetail, albumID: id))
     }
 
     func openArtist(_ id: String) {
-        selectedArtistID = id
-        navigateToDetail(.artistDetail)
+        navigate(to: NavigationEntry(page: .artistDetail, artistID: id))
     }
 
     func openComments(for song: Song) {
-        commentSong = song
-        navigateToDetail(.songComments)
+        navigate(to: NavigationEntry(page: .songComments, commentSong: song))
     }
 
     /// 喜欢的歌曲（本地缓存 + 服务端同步）
@@ -135,6 +160,8 @@ public class AppState: ObservableObject {
     private var hasLoadedLikedSongs = false
     private var likedWriteRevision = 0
     private var likedLoadToken = UUID()
+    /// 收藏加载被一次心形点击打断（结果作废或根本没发出去），写完后要补拉一次
+    private var likedReloadPending = false
     private let provider: MusicProvider
     private let playlistWriter: any PlaylistWritingProvider
     /// 会话闸门与账号缓存的复位。这两个是**网易云专属**的内存副作用，
@@ -343,6 +370,7 @@ public class AppState: ObservableObject {
         playlistWriteRevision &+= 1
         hasLoadedLikes = false
         hasLoadedLikedSongs = false
+        likedReloadPending = false
         likedIDs = []
         likedSongs = []
         likesVersion += 1
@@ -373,8 +401,13 @@ public class AppState: ObservableObject {
     /// 把内存里的收藏（id 集合 + 详情列表）按当前账号落盘
     private func persistLikedCache() {
         guard let owner = cacheOwnerID else { return }
-        PersistenceStore.shared.saveCachedLikedSongIDs(Array(likedIDs), owner: owner)
-        PersistenceStore.shared.saveCachedLikedSongs(likedSongs, owner: owner)
+        // 完整数据还没到手时内存里只有残缺的一部分，写下去会盖掉磁盘上的好数据
+        if hasLoadedLikes {
+            PersistenceStore.shared.saveCachedLikedSongIDs(Array(likedIDs), owner: owner)
+        }
+        if hasLoadedLikedSongs {
+            PersistenceStore.shared.saveCachedLikedSongs(likedSongs, owner: owner)
+        }
     }
 
     // MARK: - 社交能力入口
@@ -440,6 +473,7 @@ public class AppState: ObservableObject {
             userPlaylists.removeAll { $0.id == playlist.id }
             persistUserPlaylistsCache()
             // 正在看被删的歌单就退回列表
+            navigationHistory.removeAll { $0.page == .playlistDetail && $0.playlistID == playlist.id }
             if selectedPlaylistID == playlist.id { currentPage = .myMusic }
             return true
         } catch {
@@ -550,14 +584,36 @@ public class AppState: ObservableObject {
     func isLiked(_ songID: String) -> Bool { likedIDs.contains(songID) }
 
     func loadLikedSongs(force: Bool = false) async {
-        guard isLoggedIn, !isLoadingLikedSongs, likeRequestsInFlight.isEmpty else { return }
+        guard isLoggedIn, !isLoadingLikedSongs else { return }
         if hasLoadedLikes && hasLoadedLikedSongs && !force { return }
+        guard likeRequestsInFlight.isEmpty else {
+            likedReloadPending = true
+            return
+        }
+        likedReloadPending = false
+        await performLikedSongsLoad(force: force)
+        await reloadLikedSongsIfNeeded()
+    }
+
+    /// 加载期间用户点过心形时，那次响应已被丢弃；写请求都结束后重新拉一次。
+    private func reloadLikedSongsIfNeeded() async {
+        guard likedReloadPending, likeRequestsInFlight.isEmpty, !isLoadingLikedSongs,
+              !Task.isCancelled else { return }
+        await loadLikedSongs(force: true)
+    }
+
+    private func performLikedSongsLoad(force: Bool) async {
         let writeRevision = likedWriteRevision
         let loadToken = UUID()
         likedLoadToken = loadToken
         isLoadingLikedSongs = true
         likedSongsLoadError = nil
-        defer { if likedLoadToken == loadToken { isLoadingLikedSongs = false } }
+        defer {
+            if likedLoadToken == loadToken {
+                isLoadingLikedSongs = false
+                if writeRevision != likedWriteRevision { likedReloadPending = true }
+            }
+        }
         // 账号代次：切换账号/退出会自增。await 之后必须比对，
         // 否则「A 账号请求在途 → 退出 → B 账号登录 → A 的响应回来」
         // 会把 A 的收藏写进 B 的界面，并污染磁盘缓存。
@@ -685,6 +741,7 @@ public class AppState: ObservableObject {
             if generation == accountGeneration {
                 likeRequestsInFlight.remove(song.id)
                 likedWriteRevision += 1
+                if likedReloadPending { Task { await reloadLikedSongsIfNeeded() } }
             }
         }
 

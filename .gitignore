@@ -21,12 +21,12 @@ ClearTone.xcodeproj/
 # 留着会被 xcodegen / 编译器当成第二个同名类型（曾报
 # 「invalid redeclaration of 'SessionExpiryGuard'」与一堆
 # 「'ArtistProfile' is ambiguous for type lookup」）。
-ClearTone* 2.xcodeproj/
-ClearTone* 3.xcodeproj/
-* 2.swift
-* 3.swift
-* 2.js
-* 3.js
+ClearTone* [0-9].xcodeproj/
+* [0-9].swift
+* [0-9].js
+* [0-9].plist
+* [0-9].cpp
+* [0-9].h
 
 # 辅助进程运行时。
 #
@@ -45,6 +45,8 @@ com.cleartone.covercache/
 
 # 构建产物
 DerivedData/
+windows/runtime/
+__pycache__/
 *.app/
 
 # 日志与临时文件

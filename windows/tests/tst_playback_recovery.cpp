@@ -209,9 +209,47 @@ private slots:
     void lateURLAndCodecCannotReplaceNewSource();
     void scopedAddressRefreshAndErrors();
     void downloadedM4AIsRetainedForOfflinePlayback();
+    void finishedQueueCanGoBackSeekAndReplay();
+    void seekUpdatesRetryPosition();
     void realMediaCodec_data();
     void realMediaCodec();
 };
+
+void PlaybackRecoveryTests::finishedQueueCanGoBackSeekAndReplay()
+{
+    Harness h;
+    h.provider.failure.reset();
+    h.player.playSongs({song(QStringLiteral("a")), song(QStringLiteral("b"))}, 1);
+    QTRY_COMPARE(h.engine->starts, 1);
+    h.player.raiseTimeChangedForTesting(89);
+    h.player.raiseEndReachedForTesting();
+    QCOMPARE(h.player.playbackState().kind, PlaybackState::Kind::Idle);
+
+    // 拖回中间再点播放：必须重新加载并从那里接着放
+    h.player.commitSeek(30);
+    h.player.resume();
+    QTRY_COMPARE(h.engine->starts, 2);
+    QTRY_VERIFY(h.player.playbackState().isPlaying());
+    QCOMPARE(h.engine->lastSeek, 30.0);
+
+    // 播完后按「上一首」应切到前一首，而不是对着结束的歌回到开头
+    h.player.raiseTimeChangedForTesting(89);
+    h.player.raiseEndReachedForTesting();
+    h.player.previous();
+    QCOMPARE(h.player.currentSong()->id, QStringLiteral("a"));
+    QTRY_VERIFY(h.player.playbackState().isPlaying());
+}
+
+void PlaybackRecoveryTests::seekUpdatesRetryPosition()
+{
+    Harness h;
+    h.player.playSongs({song(QStringLiteral("a"))}, 0);
+    QTRY_COMPARE(h.engine->starts, 1);
+    h.player.raiseTimeChangedForTesting(10);
+    h.player.commitSeek(60);
+    h.player.raiseErrorForTesting();
+    QCOMPARE(h.player.currentTime(), 60.0);
+}
 
 void PlaybackRecoveryTests::timeoutRetriesAndKeepsQueue()
 {

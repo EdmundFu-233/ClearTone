@@ -2,6 +2,7 @@
 #include "Core/Logging/CTLog.h"
 #include "Core/Networking/HelperProcessManager.h"
 #include "Core/Persistence/StoragePaths.h"
+#include "Core/Platform/SingleInstance.h"
 #include "Core/Platform/WindowsShortcuts.h"
 #include "MainWindow.h"
 #include "DesignSystem/SmoothMenuStyle.h"
@@ -95,9 +96,13 @@ int main(int argc, char** argv)
         }
     }
 
+    ct::SingleInstance instance(ct::StoragePaths::root());
+    if (smokeSeconds == 0 && !instance.acquire()) return 0;
+
     ct::MainWindow window;
     ct::TrayIconManager::shared().initialize(&window);
     window.show();
+    instance.onActivateRequested = [] { ct::TrayIconManager::shared().showMainWindow(); };
 
     QObject::connect(&app, &QCoreApplication::aboutToQuit, [] {
         try {

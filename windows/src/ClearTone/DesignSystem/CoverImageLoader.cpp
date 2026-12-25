@@ -263,6 +263,9 @@ Task<void> CoverImageLoader::loadCoreImage(
                 }
                 insertIntoMemory(key, image);
                 result = image;
+            } else if (!QUrl(url).isLocalFile()) {
+                // 磁盘上的封面坏了：删掉，下次重新下载，否则这张图会一直是空白
+                QFile::remove(diskCachePath(url));
             }
         }
     } catch (const MusicException& error) {

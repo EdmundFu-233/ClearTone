@@ -26,8 +26,8 @@ const {
   getToken: antiCheatTokenV3,
 } = require('../module/register_checktoken_v3')
 
-// 预先读取匿名token并缓存
-const anonymous_token = fs.readFileSync(
+// 预先读取匿名token并缓存；启动注册拿到新 token 后由 setAnonymousToken 替换
+let anonymous_token = fs.readFileSync(
   path.resolve(tmpPath, './anonymous_token'),
   'utf-8',
 )
@@ -130,6 +130,8 @@ const EAPI_DOMAIN = APP_CONF.eapiDomain
 const XEAPI_DOMAIN = APP_CONF.xeapiDomain
 const ENCRYPT_RESPONSE = APP_CONF.encryptResponse
 const SPECIAL_STATUS_CODES = new Set([201, 302, 400, 502, 800, 801, 802, 803])
+
+const DEFAULT_TIMEOUT_MS = 15000
 
 let xeapiSessionId = ''
 let xeapiSessionKey = ''
@@ -379,9 +381,10 @@ const createRequest = async (uri, data, options) => {
     }
 
     // 自定义超时
-    if (options.timeout > 0) {
-      settings.timeout = options.timeout
-    }
+    // ClearTone：必须有默认值。axios 默认永不超时，丢包的网络会让请求一直挂着。
+    settings.timeout = options.timeout > 0 ? options.timeout : DEFAULT_TIMEOUT_MS
+    // 请求头里有登录凭据（Cookie、x-music-u），不能跟着重定向去别的主机
+    settings.maxRedirects = 0
 
     // 使用返回值加密
     const use_e_r = (crypto === 'eapi' || crypto === 'weapi') && data.e_r
@@ -517,3 +520,9 @@ const createRequest = async (uri, data, options) => {
 }
 
 module.exports = createRequest
+module.exports.setAnonymousToken = (token) => {
+  anonymous_token = token
+}
+module.exports.setXeapiPublicKey = (key) => {
+  xeapi_public_key = key
+}

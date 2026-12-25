@@ -5,6 +5,7 @@
 
 #include <QJsonArray>
 #include <QRandomGenerator>
+#include <QScopeGuard>
 
 #include <cmath>
 #include <limits>
@@ -152,6 +153,7 @@ void PlayQueue::replace(const QList<Song>& songs, int startAt)
     }
     currentIndex = items.isEmpty() ? -1 : qBound(0, startAt, items.size() - 1);
     m_shuffleHistory.removeAll();
+    m_playNextIDs.clear();
 }
 
 void PlayQueue::append(const Song& song)
@@ -181,6 +183,7 @@ void PlayQueue::insertNext(const Song& song)
         currentIndex = 0;
     } else {
         items.insert(currentIndex + 1, item);
+        m_playNextIDs.prepend(item.id);
     }
 }
 
@@ -196,6 +199,7 @@ bool PlayQueue::remove(const QUuid& itemID)
     if (index < 0) return false;
     items.removeAt(index);
     m_shuffleHistory.removeAllWhere([&](const QUuid& id) { return id == itemID; });
+    m_playNextIDs.removeAll(itemID);
     if (index < currentIndex) {
         currentIndex -= 1;
     } else if (index == currentIndex && currentIndex >= items.size()) {
@@ -209,6 +213,7 @@ void PlayQueue::clear()
     items.clear();
     currentIndex = -1;
     m_shuffleHistory.removeAll();
+    m_playNextIDs.clear();
 }
 
 void PlayQueue::move(int fromIndex, int toIndex)
@@ -246,11 +251,29 @@ bool PlayQueue::jumpTo(const QUuid& itemID)
         m_shuffleHistory.append(currentItem()->id);
     }
     currentIndex = index;
+    consumePlayNext();
     return true;
+}
+
+void PlayQueue::consumePlayNext()
+{
+    if (const QueueItem* item = currentItem()) m_playNextIDs.removeAll(item->id);
+}
+
+std::optional<int> PlayQueue::takePlayNextIndex()
+{
+    while (!m_playNextIDs.isEmpty()) {
+        const QUuid id = m_playNextIDs.takeFirst();
+        for (int i = 0; i < items.size(); ++i) {
+            if (items[i].id == id && i != currentIndex) return i;
+        }
+    }
+    return std::nullopt;
 }
 
 QueueItem* PlayQueue::next()
 {
+    const auto consume = qScopeGuard([this] { consumePlayNext(); });
     if (items.isEmpty()) return nullptr;
     if (mode == PlayMode::Shuffle && currentItem()) {
         m_shuffleHistory.append(currentItem()->id);
@@ -267,6 +290,10 @@ QueueItem* PlayQueue::next()
         currentIndex = (currentIndex + 1) % items.size();
         return currentItem();
     case PlayMode::Shuffle: {
+        if (const auto index = takePlayNextIndex()) {
+            currentIndex = *index;
+            return currentItem();
+        }
         QList<int> remaining;
         for (int index = 0; index < items.size(); ++index) {
             if (index != currentIndex && !m_shuffleHistory.contains(items[index].id)) {
@@ -292,6 +319,7 @@ QueueItem* PlayQueue::next()
 
 QueueItem* PlayQueue::previous()
 {
+    const auto consume = qScopeGuard([this] { consumePlayNext(); });
     if (items.isEmpty()) return nullptr;
 
     switch (mode) {
@@ -318,6 +346,7 @@ QueueItem* PlayQueue::previous()
 
 QueueItem* PlayQueue::handleEnded()
 {
+    const auto consume = qScopeGuard([this] { consumePlayNext(); });
     if (items.isEmpty()) return nullptr;
     switch (mode) {
     case PlayMode::LoopOne:

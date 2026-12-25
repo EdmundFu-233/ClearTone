@@ -5,6 +5,7 @@
 #include "Core/Models/MusicModels.h"
 
 #include <functional>
+#include <memory>
 #include <optional>
 
 namespace ct {
@@ -12,6 +13,7 @@ namespace ct {
 class ArtistProfileSession {
 public:
     explicit ArtistProfileSession(QString artistID, IArtistProfileProvider* provider = nullptr);
+    ~ArtistProfileSession();
 
     std::function<void()> onChanged;
 
@@ -118,6 +120,8 @@ private:
     bool m_mvsHasMore = true;
 
     QList<Artist> m_similarArtists;
+    /// 协程挂起期间窗口可能已关闭，恢复后先看它再碰成员
+    std::shared_ptr<bool> m_alive = std::make_shared<bool>(true);
 };
 
 } // namespace ct

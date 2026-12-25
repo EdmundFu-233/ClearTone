@@ -186,9 +186,10 @@ function createConsoleSpinner(message = '启动中') {
  * Construct the server of NCM API.
  *
  * @param {ModuleDefinition[]} [moduleDefs] Customized module definitions [advanced]
+ * @param {Promise<unknown>} [startupReady] ClearTone：业务请求先等它完成（健康检查不等）
  * @returns {Promise<import("express").Express>} The server instance.
  */
-async function constructServer(moduleDefs) {
+async function constructServer(moduleDefs, startupReady = Promise.resolve()) {
   const app = express()
   const { CORS_ALLOW_ORIGIN } = process.env
   const allowOrigins = parseCorsAllowOrigins(CORS_ALLOW_ORIGIN)
@@ -213,6 +214,16 @@ async function constructServer(moduleDefs) {
   if (expectedToken) {
     app.use((req, res, next) => {
       if (req.path === '/ct_health') {
+        // 主应用发来一次性 nonce，这里回 HMAC(token, nonce) 证明「我就是它启动的
+        // 那个进程」。这样探测阶段不需要把 token 交给一个身份未知的监听者。
+        const nonce = req.headers['x-ct-nonce']
+        if (typeof nonce === 'string' && nonce) {
+          const proof = crypto
+            .createHmac('sha256', expectedToken)
+            .update(nonce)
+            .digest('hex')
+          return res.status(200).json({ status: 'ok', proof })
+        }
         const token = req.headers['x-ct-token']
         if (token === expectedToken) {
           return res.status(200).json({ status: 'ok', timestamp: Date.now() })
@@ -233,7 +244,7 @@ async function constructServer(moduleDefs) {
 
       // 从 X-CT-Cookie 取网易云 cookie，交给路由处理器注入 query
       req.ctCookie = req.headers['x-ct-cookie'] || ''
-      next()
+      startupReady.then(() => next())
     })
   }
 
@@ -323,7 +334,10 @@ async function constructServer(moduleDefs) {
   app.use(
     cache(
       '2 minutes',
-      (req, res) => req.method === 'GET' && res.statusCode === 200,
+      // `request.js` 会把 body code 400/502 改写成 HTTP 200，所以还要看 body code，
+      // 否则一次上游故障会被重放两分钟，用户怎么重试都没用。
+      (req, res) =>
+        req.method === 'GET' && res.statusCode === 200 && !res.locals.ctUpstreamError,
       // 第三个参数是 localOptions（不是另一个时长）：
       // `appendKey` 可以是函数，用它的返回值给缓存键加后缀。
       { appendKey: (req) => {
@@ -481,6 +495,8 @@ async function constructServer(moduleDefs) {
           moduleResponse.status < 400 &&
           (bodyCode === undefined || bodyCode === null || bodyCode === 200)
         if (writeSucceeded) apicache.clear()
+        res.locals.ctUpstreamError =
+          bodyCode !== undefined && bodyCode !== null && Number(bodyCode) !== 200
 
         res.status(moduleResponse.status).send(moduleResponse.body)
       } catch (/** @type {*} */ moduleResponse) {

@@ -7,6 +7,7 @@ const {
   generateDeviceId,
 } = require('./util/index')
 const { getXeapiPublicKey } = require('./util/xeapiKey')
+const { setAnonymousToken, setXeapiPublicKey } = require('./util/request')
 const tmpPath = require('os').tmpdir()
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
@@ -65,6 +66,7 @@ async function generateConfig() {
       JSON.stringify(key),
       'utf-8',
     )
+    setXeapiPublicKey(key)
     return key
   })
 
@@ -77,6 +79,8 @@ async function generateConfig() {
       cookieObj.MUSIC_A || '',
       'utf-8',
     )
+    // request.js 在加载时就读过旧文件了，只写磁盘的话要到下次启动才生效
+    setAnonymousToken(cookieObj.MUSIC_A || '')
   } else if (!publicKey) {
     console.error(
       '[ClearTone] 客户端标识注册全部失败：本次启动的写接口可能被网易云风控拒绝。',

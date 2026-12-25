@@ -116,6 +116,12 @@ public struct PlayQueue: Sendable, Codable {
     /// 随机模式历史栈（存储 item id），用于上一首回退
     private var shuffleHistory = ShuffleHistory()
 
+    /// 「下一首播放」点名的条目，最近点的排最前。
+    ///
+    /// 随机模式的 `next()` 是抽签，只把条目插到当前曲之后并不会让它先播，
+    /// 所以要单独记下来。可选类型是为了兼容没有这个键的旧队列文件。
+    private var playNextIDs: [UUID]?
+
     public init() {}
 
     public var currentItem: QueueItem? {
@@ -151,6 +157,7 @@ public struct PlayQueue: Sendable, Codable {
         items = songs.map { QueueItem(song: $0) }
         currentIndex = items.isEmpty ? -1 : max(0, min(index, items.count - 1))
         shuffleHistory.removeAll()
+        playNextIDs = nil
     }
 
     public mutating func append(_ song: Song) {
@@ -170,6 +177,7 @@ public struct PlayQueue: Sendable, Codable {
             currentIndex = 0
         } else {
             items.insert(item, at: currentIndex + 1)
+            playNextIDs = [item.id] + (playNextIDs ?? [])
         }
     }
 
@@ -178,6 +186,7 @@ public struct PlayQueue: Sendable, Codable {
         guard let idx = items.firstIndex(where: { $0.id == itemID }) else { return false }
         items.remove(at: idx)
         shuffleHistory.removeAll { $0 == itemID }
+        playNextIDs?.removeAll { $0 == itemID }
         if idx < currentIndex {
             currentIndex -= 1
         } else if idx == currentIndex {
@@ -190,6 +199,7 @@ public struct PlayQueue: Sendable, Codable {
         items.removeAll()
         currentIndex = -1
         shuffleHistory.removeAll()
+        playNextIDs = nil
     }
 
     public mutating func move(fromOffsets: IndexSet, toOffset: Int) {
@@ -210,12 +220,29 @@ public struct PlayQueue: Sendable, Codable {
             shuffleHistory.append(current.id)
         }
         currentIndex = idx
+        consumePlayNext()
         return true
     }
 
     // MARK: - 导航
 
+    /// 当前条目已经播到，不再占用「下一首播放」的名额
+    private mutating func consumePlayNext() {
+        guard let currentID = currentItem?.id else { return }
+        playNextIDs?.removeAll { $0 == currentID }
+    }
+
+    /// 随机模式：优先取用户点名的「下一首播放」
+    private mutating func takePlayNextIndex() -> Int? {
+        while let id = playNextIDs?.first {
+            playNextIDs?.removeFirst()
+            if let index = items.firstIndex(where: { $0.id == id }), index != currentIndex { return index }
+        }
+        return nil
+    }
+
     public mutating func next() -> QueueItem? {
+        defer { consumePlayNext() }
         guard !items.isEmpty else { return nil }
         if mode == .shuffle, let current = currentItem {
             shuffleHistory.append(current.id)
@@ -232,6 +259,10 @@ public struct PlayQueue: Sendable, Codable {
             currentIndex = (currentIndex + 1) % items.count
             return currentItem
         case .shuffle:
+            if let index = takePlayNextIndex() {
+                currentIndex = index
+                return currentItem
+            }
             let remaining = items.indices.filter { $0 != currentIndex && !shuffleHistory.contains(items[$0].id) }
             if let nextIdx = remaining.randomElement() {
                 currentIndex = nextIdx
@@ -246,6 +277,7 @@ public struct PlayQueue: Sendable, Codable {
     }
 
     public mutating func previous() -> QueueItem? {
+        defer { consumePlayNext() }
         guard !items.isEmpty else { return nil }
 
         switch mode {
@@ -266,6 +298,7 @@ public struct PlayQueue: Sendable, Codable {
     }
 
     public mutating func handleEnded() -> QueueItem? {
+        defer { consumePlayNext() }
         guard !items.isEmpty else { return nil }
         switch mode {
         case .loopOne: return currentItem

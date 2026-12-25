@@ -40,6 +40,8 @@ module.exports = async (query, request) => {
     },
     data: new URLSearchParams(data).toString(),
     proxy: false,
+    timeout: 10000,
+    maxRedirects: 0,
   })
 
   if (

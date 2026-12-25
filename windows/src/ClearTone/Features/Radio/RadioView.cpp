@@ -133,7 +133,10 @@ Task<void> RadioView::loadCategoriesAsync(quint64 token)
     auto alive = m_alive;
     Q_UNUSED(token);
     try {
-        m_categories = co_await neteaseProvider()->fetchRadioCategories(CancellationToken::none());
+        // 先接到局部变量：直接赋给成员会在窗口已关闭时写进已释放的内存
+        const auto loaded = co_await neteaseProvider()->fetchRadioCategories(CancellationToken::none());
+        if (!*alive) co_return;
+        m_categories = loaded;
     } catch (const MusicException&) {
         if (!*alive) co_return;
         m_categories.clear();

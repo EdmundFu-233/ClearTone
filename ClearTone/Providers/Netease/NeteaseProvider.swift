@@ -208,7 +208,14 @@ public actor NeteaseProvider: MusicProvider {
         let data = try await request("/user/account", cookie: cookie)
         let json = try parseJSON(data)
         guard let account = json["account"] as? [String: Any],
-              let profile = json["profile"] as? [String: Any] else { return nil }
+              let profile = json["profile"] as? [String: Any] else {
+            // 返回 nil 会让调用方当成「已退出」并清掉收藏缓存，所以必须有明确证据：
+            // account 为 null，或是没有资料的游客账号。风控响应缺字段只算这次没查到。
+            let account = json["account"] as? [String: Any]
+            let isGuest = (account?["anonimousUser"] as? Bool) == true
+            if isGuest || Self.classifyProbeResponse(data) == .unauthenticated { return nil }
+            throw MusicError.invalidResponse
+        }
 
         let userID = String(describing: account["id"] ?? "")
         let nickname = profile["nickname"] as? String ?? "未知用户"
@@ -331,10 +338,11 @@ public actor NeteaseProvider: MusicProvider {
             )
             let json = try parseJSON(data)
             guard let songs = json["songs"] as? [[String: Any]] else { throw MusicError.invalidResponse }
-            let byID = Dictionary(uniqueKeysWithValues: songs.compactMap { song -> (String, Song)? in
+            // 上游偶尔会回重复条目，uniqueKeysWithValues 遇到重复键会直接崩溃
+            let byID = Dictionary(songs.compactMap { song -> (String, Song)? in
                 guard let mapped = Self.mapSong(song) else { return nil }
                 return (mapped.id, mapped)
-            })
+            }, uniquingKeysWith: { first, _ in first })
             return ids.compactMap { byID[$0] }
         }
         let data = try await request("/playlist/track/all", query: [
@@ -813,7 +821,10 @@ public actor NeteaseProvider: MusicProvider {
                 cookie: cookie, cacheTTL: forceRefresh ? nil : 300,
                 cacheIntent: forceRefresh ? .userRefresh : .normal
             )
-            guard let songs = (try parseJSON(detailData)["songs"] as? [[String: Any]]) else { continue }
+            guard let songs = (try parseJSON(detailData)["songs"] as? [[String: Any]]) else {
+                // 跳过这一批会得到缺了一段的列表，还会被当成完整结果写进缓存
+                throw MusicError.invalidResponse
+            }
             result.append(contentsOf: songs.compactMap { Self.mapSong($0) })
         }
         return result
@@ -1035,10 +1046,17 @@ public actor NeteaseProvider: MusicProvider {
             // 401 在这套 helper 里只有一个来源：X-CT-Token 不匹配
             // （server.js:198-210），即辅助进程重启竞态 —— 与网易云会话无关，
             // 所以只提示本地服务鉴权失败，绝不能牵连用户的登录态。
-            if http.statusCode == 401 { throw MusicError.helperAuthFailed }
+            // 网易云自己的 401 会带 body `code`，helper 的只有 `error`。
+            let errorBody = (200...299).contains(http.statusCode)
+                ? nil : (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+            if http.statusCode == 401, errorBody?["code"] == nil { throw MusicError.helperAuthFailed }
             if http.statusCode == 429 { throw MusicError.rateLimited }
             guard (200...299).contains(http.statusCode) else {
-                throw MusicError.apiError(code: http.statusCode, message: "HTTP \(http.statusCode)")
+                // helper 会把网易云的 body code 映射成 HTTP 状态码，真正的原因在 body 里
+                throw MusicError.apiError(
+                    code: http.statusCode,
+                    message: Self.httpFailureMessage(path: path, status: http.statusCode, body: errorBody)
+                )
             }
             #endif
             // 同样地，HTTP 200 + body code 301 也只是「这个接口说没登录」。
@@ -1065,6 +1083,15 @@ public actor NeteaseProvider: MusicProvider {
         }
     }
 
+
+    nonisolated static func httpFailureMessage(path: String, status: Int, body: [String: Any]?) -> String {
+        guard let body else { return "HTTP \(status)" }
+        if path == "/song/like" { return likeFailureMessage(body) }
+        for key in ["message", "msg"] {
+            if let text = body[key] as? String, !text.isEmpty { return text }
+        }
+        return "HTTP \(status)"
+    }
 
     func parseJSON(_ data: Data) throws -> [String: Any] {
         guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {

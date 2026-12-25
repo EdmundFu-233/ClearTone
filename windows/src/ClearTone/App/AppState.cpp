@@ -218,61 +218,103 @@ void AppState::setIsLoginPresented(bool value)
     notifyChanged();
 }
 
+AppState::NavigationEntry AppState::currentEntry() const
+{
+    switch (m_currentPage) {
+    case Page::PlaylistDetail:
+        return {m_currentPage, m_selectedPlaylistID.value_or(QString()), std::nullopt};
+    case Page::RadioDetail:
+        return {m_currentPage, m_selectedRadioID.value_or(QString()), std::nullopt};
+    case Page::AlbumDetail:
+        return {m_currentPage, m_selectedAlbumID.value_or(QString()), std::nullopt};
+    case Page::ArtistDetail:
+        return {m_currentPage, m_selectedArtistID.value_or(QString()), std::nullopt};
+    case Page::SongComments:
+        return {m_currentPage, m_commentSong ? m_commentSong->id : QString(), m_commentSong};
+    default:
+        return {m_currentPage, QString(), std::nullopt};
+    }
+}
+
+void AppState::show(const NavigationEntry& entry)
+{
+    switch (entry.page) {
+    case Page::PlaylistDetail:
+        setSelectedPlaylistID(entry.id);
+        break;
+    case Page::RadioDetail:
+        setSelectedRadioID(entry.id);
+        break;
+    case Page::AlbumDetail:
+        setSelectedAlbumID(entry.id);
+        break;
+    case Page::ArtistDetail:
+        setSelectedArtistID(entry.id);
+        break;
+    case Page::SongComments:
+        if (entry.commentSong) setCommentSong(entry.commentSong);
+        break;
+    default:
+        break;
+    }
+    setCurrentPage(entry.page);
+}
+
+QList<Page> AppState::pageHistory() const
+{
+    QList<Page> pages;
+    pages.reserve(m_navigationHistory.size());
+    for (const NavigationEntry& entry : m_navigationHistory) pages.append(entry.page);
+    return pages;
+}
+
 void AppState::goBack()
 {
-    if (m_pageHistory.isEmpty()) return;
-    const Page previous = m_pageHistory.takeLast();
+    if (m_navigationHistory.isEmpty()) return;
+    const NavigationEntry previous = m_navigationHistory.takeLast();
+    show(previous);
     notifyChanged();
-    setCurrentPage(previous);
 }
 
 void AppState::switchToTopLevel(Page page)
 {
-    m_pageHistory.clear();
+    m_navigationHistory.clear();
     notifyChanged();
     setCurrentPage(page);
 }
 
-void AppState::navigateToDetail(Page page)
+void AppState::navigate(const NavigationEntry& entry)
 {
-    if (page == m_currentPage) return;
-    if (!m_pageHistory.isEmpty() && m_pageHistory.last() == page) {
-        setCurrentPage(page);
-        return;
-    }
-    m_pageHistory.append(m_currentPage);
+    const NavigationEntry current = currentEntry();
+    if (entry == current) return;
+    m_navigationHistory.append(current);
+    show(entry);
     notifyChanged();
-    setCurrentPage(page);
 }
 
 void AppState::openPlaylist(const QString& id)
 {
-    setSelectedPlaylistID(id);
-    navigateToDetail(Page::PlaylistDetail);
+    navigate({Page::PlaylistDetail, id, std::nullopt});
 }
 
 void AppState::openRadio(const QString& id)
 {
-    setSelectedRadioID(id);
-    navigateToDetail(Page::RadioDetail);
+    navigate({Page::RadioDetail, id, std::nullopt});
 }
 
 void AppState::openAlbum(const QString& id)
 {
-    setSelectedAlbumID(id);
-    navigateToDetail(Page::AlbumDetail);
+    navigate({Page::AlbumDetail, id, std::nullopt});
 }
 
 void AppState::openArtist(const QString& id)
 {
-    setSelectedArtistID(id);
-    navigateToDetail(Page::ArtistDetail);
+    navigate({Page::ArtistDetail, id, std::nullopt});
 }
 
 void AppState::openComments(const Song& song)
 {
-    setCommentSong(song);
-    navigateToDetail(Page::SongComments);
+    navigate({Page::SongComments, song.id, song});
 }
 
 QString AppState::dataContextKey() const
@@ -403,6 +445,7 @@ void AppState::resetAccountLibrary()
     m_likeRequestsInFlight.clear();
     m_hasLoadedLikes = false;
     m_hasLoadedLikedSongs = false;
+    m_likedReloadPending = false;
     m_likedIDs.clear();
     m_likedSongs.clear();
     ++m_likesVersion;
@@ -488,6 +531,9 @@ Task<bool> AppState::deletePlaylist(Playlist playlist)
         }
         notifyChanged();
         persistUserPlaylists();
+        m_navigationHistory.removeIf([&](const NavigationEntry& entry) {
+            return entry.page == Page::PlaylistDetail && entry.id == playlist.id;
+        });
         if (m_selectedPlaylistID && *m_selectedPlaylistID == playlist.id) {
             setCurrentPage(Page::MyMusic);
         }
@@ -614,15 +660,42 @@ bool AppState::isLiked(const QString& songID) const { return m_likedIDs.contains
 
 Task<void> AppState::loadLikedSongs(bool force)
 {
-    if (!m_isLoggedIn || m_isLoadingLikedSongs || !m_likeRequestsInFlight.isEmpty()) co_return;
+    if (!m_isLoggedIn || m_isLoadingLikedSongs) co_return;
     if (m_hasLoadedLikes && m_hasLoadedLikedSongs && !force) co_return;
+    if (!m_likeRequestsInFlight.isEmpty()) {
+        m_likedReloadPending = true;
+        co_return;
+    }
+    m_likedReloadPending = false;
+    co_await performLikedSongsLoad();
+    co_await reloadLikedSongsIfNeeded();
+}
+
+/// 加载期间用户点过心形时，那次响应已被丢弃；写请求都结束后重新拉一次。
+Task<void> AppState::reloadLikedSongsIfNeeded()
+{
+    if (!m_likedReloadPending || !m_likeRequestsInFlight.isEmpty() || m_isLoadingLikedSongs) co_return;
+    co_await loadLikedSongs(true);
+}
+
+void AppState::persistLikedCache()
+{
+    // 完整数据还没到手时内存里只有残缺的一部分，写下去会盖掉磁盘上的好数据
+    if ((!m_hasLoadedLikes && !m_hasLoadedLikedSongs) || !claimLibraryCache()) return;
+    if (m_hasLoadedLikes) PersistenceStore::shared().saveCachedLikedSongIDs(m_likedIDs.values());
+    if (m_hasLoadedLikedSongs) PersistenceStore::shared().saveCachedLikedSongs(m_likedSongs);
+}
+
+Task<void> AppState::performLikedSongsLoad()
+{
     const int generation = m_accountGeneration;
     const int writeRevision = m_likedWriteRevision;
     m_isLoadingLikedSongs = true;
     m_likedSongsLoadError.clear();
-    auto finish = qScopeGuard([this, generation] {
+    auto finish = qScopeGuard([this, generation, writeRevision] {
         if (generation != m_accountGeneration) return;
         m_isLoadingLikedSongs = false;
+        if (writeRevision != m_likedWriteRevision) m_likedReloadPending = true;
         notifyChanged();
     });
     notifyChanged();
@@ -697,13 +770,12 @@ Task<bool> AppState::toggleLike(Song song)
     try {
         co_await m_provider->likeSong(song.id, !wasLiked, CancellationToken::none());
         if (generation != m_accountGeneration) co_return false;
-        if (claimLibraryCache()) {
-            PersistenceStore::shared().saveCachedLikedSongIDs(m_likedIDs.values());
-            PersistenceStore::shared().saveCachedLikedSongs(m_likedSongs);
-        }
+        persistLikedCache();
         m_likesWriteError.clear();
         m_likeRequestsInFlight.remove(song.id);
+        ++m_likedWriteRevision;
         notifyChanged();
+        if (m_likedReloadPending) detach(reloadLikedSongsIfNeeded());
         co_return !wasLiked;
     } catch (const MusicException& error) {
         if (generation != m_accountGeneration) co_return false;
@@ -716,16 +788,15 @@ Task<bool> AppState::toggleLike(Song song)
         if (wasLiked) reverted.prepend(song);
         m_likedSongs = reverted;
         notifyChanged();
-        if (claimLibraryCache()) {
-            PersistenceStore::shared().saveCachedLikedSongIDs(m_likedIDs.values());
-            PersistenceStore::shared().saveCachedLikedSongs(m_likedSongs);
-        }
+        persistLikedCache();
         m_lastWriteError = error.userFacingMessage();
         notifyChanged();
         if (isWriteThrottled(error)) {
             enterLikeWriteCooldown();
         }
         m_likeRequestsInFlight.remove(song.id);
+        ++m_likedWriteRevision;
+        if (m_likedReloadPending) detach(reloadLikedSongsIfNeeded());
         co_return wasLiked;
     }
 }

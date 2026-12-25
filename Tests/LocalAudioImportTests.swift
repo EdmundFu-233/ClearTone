@@ -33,6 +33,8 @@ final class LocalAudioImportTests: XCTestCase {
         XCTAssertEqual(files.skipped, 2, "重复项与不支持的 Ogg 都应计入跳过")
         XCTAssertEqual(files.failed, 0)
 
+        // 新实例会先恢复磁盘上的曲库，清掉上一步的结果才能单独统计目录扫描
+        PersistenceStore.shared.saveLocalLibrary([])
         let directoryProvider = LocalProvider()
         let directory = try await directoryProvider.scanDirectoryWithReport(root)
         XCTAssertEqual(directory.songs.count, 2, "同一内容即使使用 CAF 扩展名也应按真实音频解析")

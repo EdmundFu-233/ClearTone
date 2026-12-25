@@ -171,6 +171,7 @@ void RadioDetailView::load()
     m_station.reset();
     m_programs.clear();
     m_isLoadingMore = false;
+    m_loading = false; // 上一个电台的请求还在途，其结果会被 token 丢弃
     m_hasMore = false;
     renderHeader();
     renderPrograms();
@@ -186,17 +187,17 @@ Task<void> RadioDetailView::loadStationAsync(QString id, quint64 token)
         RadioStation station
             = co_await socialProvider().fetchRadioStationDetail(id, CancellationToken::none());
         if (!*alive || token != m_loadToken) co_return;
-        if (AppState::shared().selectedRadioID().value_or(QString()) != id) co_return;
         m_station = station;
         m_programCount = station.programCount;
         renderHeader();
         co_await loadProgramsAsync(id, 1, token);
     } catch (const MusicException& error) {
         if (!*alive || token != m_loadToken) co_return;
-        if (AppState::shared().selectedRadioID().value_or(QString()) != id) co_return;
+        m_loadedStationID.reset(); // 再次进入时重试
         updateStatus(error.userFacingMessage(), true);
     } catch (const std::exception& error) {
         if (!*alive || token != m_loadToken) co_return;
+        m_loadedStationID.reset();
         updateStatus(unknownUserMessage(error), true);
     }
 }
@@ -214,7 +215,6 @@ Task<void> RadioDetailView::loadProgramsAsync(QString id, int page, quint64 toke
         QList<RadioProgram> programs
             = co_await neteaseProvider()->fetchRadioPrograms(id, page, 30, CancellationToken::none());
         if (!*alive || token != m_loadToken) co_return;
-        if (AppState::shared().selectedRadioID().value_or(QString()) != id) co_return;
         for (const RadioProgram& program : programs) m_programs.append(program);
         m_page = page;
         const bool hasMore = m_programCount > 0 ? m_page * 30 < m_programCount
@@ -225,16 +225,15 @@ Task<void> RadioDetailView::loadProgramsAsync(QString id, int page, quint64 toke
         renderPrograms();
         updateStatus(m_programs.isEmpty() ? QStringLiteral("暂无节目") : QString(), m_programs.isEmpty());
     } catch (const MusicException& error) {
+        if (!*alive || token != m_loadToken) co_return;
         m_isLoadingMore = false;
         m_loading = false;
-        if (!*alive || token != m_loadToken) co_return;
-        if (AppState::shared().selectedRadioID().value_or(QString()) != id) co_return;
         updateStatus(error.userFacingMessage(), true);
         co_return;
     } catch (const std::exception& error) {
+        if (!*alive || token != m_loadToken) co_return;
         m_isLoadingMore = false;
         m_loading = false;
-        if (!*alive || token != m_loadToken) co_return;
         updateStatus(unknownUserMessage(error), true);
         co_return;
     }

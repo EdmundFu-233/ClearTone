@@ -18,8 +18,18 @@ struct App {
     client: reqwest::Client,
     device_id: String,
     public_key: tokio::sync::Mutex<Option<Value>>,
-    anonymous: tokio::sync::Mutex<Option<String>>,
+    anonymous: tokio::sync::Mutex<Anonymous>,
 }
+
+/// 匿名身份。注册失败后先冷却一段时间，否则每个请求都要重新等它超时。
+#[derive(Default)]
+struct Anonymous {
+    token: Option<String>,
+    retry_after: Option<std::time::Instant>,
+}
+
+const ANONYMOUS_TIMEOUT: Duration = Duration::from_secs(5);
+const ANONYMOUS_COOLDOWN: Duration = Duration::from_secs(60);
 
 type Reply = (StatusCode, Json<Value>);
 fn fail(status: StatusCode, message: &str) -> Reply {
@@ -176,8 +186,14 @@ impl UpstreamError {
 impl App {
     async fn anonymous_token(&self) -> Option<String> {
         let mut saved = self.anonymous.lock().await;
-        if let Some(value) = saved.as_ref() {
+        if let Some(value) = saved.token.as_ref() {
             return Some(value.clone());
+        }
+        if saved
+            .retry_after
+            .is_some_and(|at| std::time::Instant::now() < at)
+        {
+            return None;
         }
         use md5::{Digest, Md5};
         let mask = b"3go8&$8*3*3h0k(2)2";
@@ -197,20 +213,21 @@ impl App {
             crypto: Crypto::Xeapi,
             data: json!({"username":username}),
         };
-        match Box::pin(self.upstream(endpoint, "")).await {
-            Ok((_, cookies)) => {
-                let token = cookies
-                    .iter()
-                    .flat_map(|c| c.split(';'))
-                    .find_map(|p| p.trim().strip_prefix("MUSIC_A="))
-                    .map(str::to_owned);
-                if let Some(token) = token.as_ref() {
-                    *saved = Some(token.clone());
-                }
-                token
-            }
-            Err(_) => None,
-        }
+        let registration = Box::pin(self.upstream(endpoint, ""));
+        let token = match tokio::time::timeout(ANONYMOUS_TIMEOUT, registration).await {
+            Ok(Ok((_, cookies))) => cookies
+                .iter()
+                .flat_map(|c| c.split(';'))
+                .find_map(|p| p.trim().strip_prefix("MUSIC_A="))
+                .filter(|v| !v.is_empty())
+                .map(str::to_owned),
+            _ => None,
+        };
+        saved.retry_after = token
+            .is_none()
+            .then(|| std::time::Instant::now() + ANONYMOUS_COOLDOWN);
+        saved.token = token.clone();
+        token
     }
 
     async fn key(&self) -> Result<Value, UpstreamError> {
@@ -439,6 +456,23 @@ fn upstream_json_reply(route: &str, mut body: Value, cookies: &[String]) -> Repl
     (StatusCode::OK, Json(body))
 }
 
+/// 从歌单详情里取出请求的那一页曲目 id；`None` 表示这份响应不是成功的歌单详情。
+fn playlist_page(body: &Value, query: &routes::Query) -> Option<Vec<Value>> {
+    if body["code"].as_i64().is_some_and(|code| code != 200) {
+        return None;
+    }
+    let ids = body["playlist"]["trackIds"].as_array()?;
+    let number = |name: &str| query.get(name).and_then(|s| s.parse::<usize>().ok());
+    let limit = number("limit").filter(|v| *v > 0).unwrap_or(1000).min(1000);
+    Some(
+        ids.iter()
+            .skip(number("offset").unwrap_or(0))
+            .take(limit)
+            .map(|v| json!({"id":v["id"]}))
+            .collect(),
+    )
+}
+
 async fn api(
     State(app): State<Arc<App>>,
     axum::extract::Path(path): axum::extract::Path<String>,
@@ -490,38 +524,25 @@ async fn api(
         .unwrap_or("");
     let response = if route == "/playlist/track/all" {
         match app.upstream(endpoint, cookie).await {
-            Ok((body, _)) => {
-                let ids = body["playlist"]["trackIds"]
-                    .as_array()
-                    .cloned()
-                    .unwrap_or_default();
-                let offset = query
-                    .get("offset")
-                    .and_then(|s| s.parse::<usize>().ok())
-                    .unwrap_or(0)
-                    .min(ids.len());
-                let limit = query
-                    .get("limit")
-                    .and_then(|s| s.parse::<usize>().ok())
-                    .filter(|v| *v > 0)
-                    .unwrap_or(1000)
-                    .min(1000);
-                let selected: Vec<_> = ids
-                    .iter()
-                    .skip(offset)
-                    .take(limit)
-                    .map(|v| json!({"id":v["id"]}))
-                    .collect();
-                app.upstream(
-                    Endpoint {
-                        uri: "/api/v3/song/detail".into(),
-                        crypto: Crypto::Eapi,
-                        data: json!({"c":Value::Array(selected).to_string()}),
-                    },
-                    cookie,
-                )
-                .await
-            }
+            Ok((body, _)) => match playlist_page(&body, &query) {
+                // 歌单本身就失败了（未登录、已删除、限流）：原样交回错误码，
+                // 否则会变成「200 + 空列表」，界面显示成空歌单
+                None => Ok((body, Vec::new())),
+                Some(page) if page.is_empty() => {
+                    Ok((json!({"code":200,"songs":[],"privileges":[]}), Vec::new()))
+                }
+                Some(page) => {
+                    app.upstream(
+                        Endpoint {
+                            uri: "/api/v3/song/detail".into(),
+                            crypto: Crypto::Eapi,
+                            data: json!({"c":Value::Array(page).to_string()}),
+                        },
+                        cookie,
+                    )
+                    .await
+                }
+            },
             Err(e) => Err(e),
         }
     } else {
@@ -592,16 +613,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     {
         watch_parent(pid);
     }
+    // 请求带着登录 Cookie：不跟随跳转，也不允许降级到明文 HTTP
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(20))
         .no_proxy()
+        .https_only(true)
+        .redirect(reqwest::redirect::Policy::none())
         .build()?;
     let app = Arc::new(App {
         token,
         client,
         device_id: device_id_at(&storage_root()),
         public_key: tokio::sync::Mutex::new(None),
-        anonymous: tokio::sync::Mutex::new(None),
+        anonymous: tokio::sync::Mutex::new(Anonymous::default()),
     });
     let router = Router::new()
         .route("/ct_health", get(health))
@@ -677,6 +701,48 @@ mod tests {
         assert_eq!(status, StatusCode::OK);
         assert_eq!(reply, body);
         assert!(reply.get("data").is_none());
+    }
+
+    #[test]
+    fn playlist_page_keeps_upstream_errors() {
+        let mut query = routes::Query::default();
+        for body in [
+            json!({"code":401,"message":"无权限访问"}),
+            json!({"code":405,"msg":"操作频繁"}),
+            json!({"code":200}),
+        ] {
+            assert!(playlist_page(&body, &query).is_none(), "{body}");
+        }
+        let body = json!({"code":200,"playlist":{"trackIds":[{"id":1},{"id":2},{"id":3}]}});
+        query.insert("offset".into(), "1".into());
+        query.insert("limit".into(), "1".into());
+        assert_eq!(playlist_page(&body, &query).unwrap(), [json!({"id":2})]);
+        query.insert("offset".into(), "9".into());
+        assert!(playlist_page(&body, &query).unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn anonymous_registration_cools_down_after_failure() {
+        let app = App {
+            token: "t".into(),
+            // 指向不可达代理，避免测试真的联网
+            client: reqwest::Client::builder()
+                .proxy(reqwest::Proxy::all("http://127.0.0.1:1").unwrap())
+                .build()
+                .unwrap(),
+            device_id: "0".repeat(32),
+            public_key: tokio::sync::Mutex::new(None),
+            anonymous: tokio::sync::Mutex::new(Anonymous::default()),
+        };
+        assert!(app.anonymous_token().await.is_none());
+        let first = app.anonymous.lock().await.retry_after;
+        assert!(first.is_some());
+        assert!(app.anonymous_token().await.is_none());
+        assert_eq!(
+            app.anonymous.lock().await.retry_after,
+            first,
+            "冷却期内不应再次注册"
+        );
     }
 
     #[test]

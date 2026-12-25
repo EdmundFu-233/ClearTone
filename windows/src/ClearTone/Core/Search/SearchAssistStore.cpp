@@ -52,6 +52,13 @@ SearchAssistStore::SearchAssistStore(ISearchAssistPersistence* persistence, IMus
     m_history = std::move(stored);
 }
 
+SearchAssistStore::~SearchAssistStore()
+{
+    *m_alive = false;
+    if (m_debounceCts) m_debounceCts->cancel();
+    if (m_suggestionsCts) m_suggestionsCts->cancel();
+}
+
 void SearchAssistStore::querySuggestions(const QString& keyword)
 {
     if (m_debounceCts) m_debounceCts->cancel();
@@ -69,25 +76,32 @@ void SearchAssistStore::querySuggestions(const QString& keyword)
     const int token = ++m_suggestionToken;
     auto cts = std::make_shared<CancellationTokenSource>();
     m_debounceCts = cts;
-    startOnLoop(debouncedFetchAsync(trimmed, token, cts));
+    startOnLoop(debouncedFetchAsync(trimmed, token, cts, m_alive));
 }
 
 Task<void> SearchAssistStore::debouncedFetchAsync(
-    QString keyword, int token, std::shared_ptr<CancellationTokenSource> cts)
+    QString keyword, int token, std::shared_ptr<CancellationTokenSource> cts,
+    std::shared_ptr<bool> alive)
 {
+    // 协程体要到下一轮事件循环才开始跑，alive 必须由调用方按值传进来
+    if (!*alive) co_return;
     try {
         co_await Delay(debounceIntervalMs, cts->token());
+        if (!*alive) co_return;
     } catch (const MusicException& error) {
+        if (!*alive) co_return;
         if (error.isCancelled()) co_return;
         throw;
     }
     if (cts->isCancellationRequested()) co_return;
     co_await fetchSuggestionsAsync(keyword, token, std::move(cts));
+    if (!*alive) co_return;
 }
 
 Task<void> SearchAssistStore::fetchSuggestionsAsync(
     const QString& keyword, int token, std::shared_ptr<CancellationTokenSource> cts)
 {
+    const auto alive = m_alive;
     if (token == m_suggestionToken) {
         m_suggestionsCts = cts;
         m_isLoadingSuggestions = true;
@@ -97,11 +111,13 @@ Task<void> SearchAssistStore::fetchSuggestionsAsync(
         try {
             QList<SearchSuggestion> loaded
                 = co_await m_source->fetchSearchSuggestions(keyword, cts->token());
+            if (!*alive) co_return;
             if (token == m_suggestionToken && !cts->isCancellationRequested()) {
                 m_suggestions = std::move(loaded);
                 notifyChanged();
             }
         } catch (...) {
+            if (!*alive) co_return;
             if (token == m_suggestionToken) {
                 m_suggestions.clear();
                 notifyChanged();
@@ -129,6 +145,7 @@ void SearchAssistStore::clearSuggestions()
 
 Task<void> SearchAssistStore::loadHotTermsAsync(CancellationToken ct)
 {
+    const auto alive = m_alive;
     if (!m_hotTerms.isEmpty() || m_isLoadingHot) co_return;
     m_isLoadingHot = true;
     m_hotError.reset();
@@ -136,16 +153,19 @@ Task<void> SearchAssistStore::loadHotTermsAsync(CancellationToken ct)
     if (m_source != nullptr) {
         try {
             QList<HotSearchTerm> loaded = co_await m_source->fetchHotSearchTerms(ct);
+            if (!*alive) co_return;
             if (!ct.isCancellationRequested()) {
                 m_hotTerms = std::move(loaded);
                 notifyChanged();
             }
         } catch (const MusicException& error) {
+            if (!*alive) co_return;
             if (!error.isCancelled() && !ct.isCancellationRequested()) {
                 m_hotError = error.userFacingMessage();
                 notifyChanged();
             }
         } catch (const std::exception& error) {
+            if (!*alive) co_return;
             if (!ct.isCancellationRequested()) {
                 m_hotError = MusicException::unknown(QString::fromUtf8(error.what()))
                                  .userFacingMessage();

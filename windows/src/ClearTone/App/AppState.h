@@ -87,11 +87,10 @@ public:
     QString searchQuery() const { return m_searchQuery; }
     void setSearchQuery(const QString& query);
 
-    const QList<Page>& pageHistory() const { return m_pageHistory; }
-    bool canGoBack() const { return !m_pageHistory.isEmpty(); }
+    QList<Page> pageHistory() const;
+    bool canGoBack() const { return !m_navigationHistory.isEmpty(); }
     void goBack();
     void switchToTopLevel(Page page);
-    void navigateToDetail(Page page);
 
     void openPlaylist(const QString& id);
     void openRadio(const QString& id);
@@ -146,6 +145,23 @@ public:
     static bool isWriteThrottled(const MusicException& error);
 
 private:
+    /// 返回栈里的一格：页面 + 当时打开的是哪一个。各详情页的 id 是共用的一份，
+    /// 只存 Page 的话「专辑 A → 歌手 → 专辑 B」返回时看到的仍是专辑 B。
+    struct NavigationEntry {
+        Page page = Page::Discover;
+        QString id;
+        std::optional<Song> commentSong;
+
+        bool operator==(const NavigationEntry& other) const { return page == other.page && id == other.id; }
+    };
+    NavigationEntry currentEntry() const;
+    void show(const NavigationEntry& entry);
+    void navigate(const NavigationEntry& entry);
+
+    Task<void> performLikedSongsLoad();
+    Task<void> reloadLikedSongsIfNeeded();
+    void persistLikedCache();
+
     void handleSessionExpired(const SessionIdentity& identity);
     void clearSession(bool clearLikedCache);
     void resetAccountLibrary();
@@ -173,7 +189,7 @@ private:
     std::optional<QString> m_selectedArtistID;
     std::optional<Song> m_commentSong;
     QString m_searchQuery;
-    QList<Page> m_pageHistory;
+    QList<NavigationEntry> m_navigationHistory;
 
     QList<Song> m_likedSongs;
     int m_likesVersion = 0;
@@ -189,6 +205,8 @@ private:
     QSet<QString> m_likedIDs;
     bool m_hasLoadedLikes = false;
     bool m_hasLoadedLikedSongs = false;
+    /// 收藏加载被心形点击打断，写完后要补拉一次
+    bool m_likedReloadPending = false;
     QSet<QString> m_likeRequestsInFlight;
     std::optional<QDateTime> m_likeWriteCooldownUntil;
     QString m_likesWriteError;

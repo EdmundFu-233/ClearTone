@@ -42,7 +42,8 @@ public actor NeteaseDirectTransport {
         let config = URLSessionConfiguration.default
         config.timeoutIntervalForRequest = 15
         config.timeoutIntervalForResource = 30
-        config.waitsForConnectivity = true
+        // 断网时立刻报错，而不是让每个请求干等满 30 秒
+        config.waitsForConnectivity = false
         // 凭据一律手动放进 Cookie 头，不依赖 cookie 存储
         config.httpCookieStorage = nil
         config.httpShouldSetCookies = false
@@ -118,7 +119,8 @@ public actor NeteaseDirectTransport {
             osver: "10.15.7",
             appver: "2.9.7",
             versioncode: "140",
-            deviceId: "p6i5y8e9w2s4h7g3",
+            // 每台设备各自一份并跨启动复用；全部安装共用同一个 id 容易被风控
+            deviceId: NeteaseXeapi.shared.deviceID,
             resolution: "1920x1080",
             buildver: NeteaseCrypto.eapiBuildVersion(),
             channel: "netease",
@@ -203,6 +205,21 @@ public actor NeteaseDirectTransport {
         return out
     }
 
+    /// 用户 Cookie + 客户端标识。同名键以客户端标识为准，不能出现两份。
+    static func clientCookie(_ cookie: String?, suffix: String) -> String {
+        func name(_ part: Substring) -> String {
+            String(part.prefix { $0 != "=" }).trimmingCharacters(in: .whitespaces)
+        }
+        let overridden = Set(suffix.split(separator: ";").map(name))
+        let kept = (cookie ?? "").split(separator: ";").filter {
+            let key = name($0)
+            return !key.isEmpty && !overridden.contains(key)
+        }.map { $0.trimmingCharacters(in: .whitespaces) }
+        let identity = suffix.split(separator: ";").map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+        return (kept + identity).joined(separator: "; ")
+    }
+
     private func perform(
         url: String,
         body: Data,
@@ -215,7 +232,7 @@ public actor NeteaseDirectTransport {
         request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
         request.setValue("https://music.163.com", forHTTPHeaderField: "Referer")
         request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
-        request.setValue(extraHeaderCookie ?? ((cookie ?? "") + clientCookieSuffix), forHTTPHeaderField: "Cookie")
+        request.setValue(extraHeaderCookie ?? Self.clientCookie(cookie, suffix: clientCookieSuffix), forHTTPHeaderField: "Cookie")
         request.httpBody = body
 
         do {

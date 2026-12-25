@@ -1,5 +1,6 @@
 #include "Providers/Netease/LRCParser.h"
 
+#include <QHash>
 #include <QRegularExpression>
 
 #include <algorithm>
@@ -19,13 +20,16 @@ const QRegularExpression& timePattern()
 
 const QRegularExpression& yrcLinePattern()
 {
-    static const QRegularExpression pattern(QStringLiteral(R"(\[(\d+),(\d+)\]([^\[]*))"));
+    static const QRegularExpression pattern(QStringLiteral(R"(^\s*\[(\d+),(\d+)\](.*)$)"));
     return pattern;
 }
 
 const QRegularExpression& yrcWordPattern()
 {
-    static const QRegularExpression pattern(QStringLiteral(R"(([^(]+)\((\d+),(\d+),\d+\))"));
+    // 时间标签在字的前面：`(start,duration,0)字`。字本身可以含括号，
+    // 所以取「到下一个完整时间标签为止」，而不是「到下一个 ( 为止」。
+    static const QRegularExpression pattern(
+        QStringLiteral(R"(\((\d+),(\d+),-?\d+\)((?:(?!\(\d+,\d+,-?\d+\)).)*))"));
     return pattern;
 }
 
@@ -85,12 +89,35 @@ QList<LyricWord> parseYRCWords(const QString& content)
     while (iterator.hasNext()) {
         const QRegularExpressionMatch match = iterator.next();
         LyricWord word;
-        word.time = parseDouble(match.captured(2)) / 1000.0;
-        word.duration = parseDouble(match.captured(3)) / 1000.0;
-        word.text = match.captured(1);
+        word.time = parseDouble(match.captured(1)) / 1000.0;
+        word.duration = parseDouble(match.captured(2)) / 1000.0;
+        word.text = match.captured(3);
         words.append(word);
     }
     return words;
+}
+
+/// 把翻译/音译按时间戳挂到主歌词上。时间换算成整数毫秒再比较：
+/// 两种格式各自做浮点运算，同一时刻可能差一个 ulp，直接拿 double 当键会零星丢翻译。
+/// LRC 常只有百分秒精度，没有精确命中时放宽到 10ms 内最近的一行。
+void attachByTime(const std::optional<QString>& extra, QList<LyricLine>& lines,
+    std::optional<QString> LyricLine::*field)
+{
+    if (!extra || extra->isEmpty()) return;
+    const auto milliseconds = [](double time) { return static_cast<qint64>(std::llround(time * 1000)); };
+    QHash<qint64, QString> byMillisecond;
+    for (const LyricLine& line : parseLrcText(*extra)) byMillisecond.insert(milliseconds(line.time), line.text);
+    if (byMillisecond.isEmpty()) return;
+    for (LyricLine& line : lines) {
+        const qint64 key = milliseconds(line.time);
+        for (qint64 distance = 0; distance <= 10; ++distance) {
+            auto found = byMillisecond.constFind(key - distance);
+            if (found == byMillisecond.constEnd()) found = byMillisecond.constFind(key + distance);
+            if (found == byMillisecond.constEnd()) continue;
+            line.*field = *found;
+            break;
+        }
+    }
 }
 
 } // namespace
@@ -98,66 +125,44 @@ QList<LyricWord> parseYRCWords(const QString& content)
 QList<LyricLine> LRCParser::parse(const QString& lrc,
     const std::optional<QString>& translation, const std::optional<QString>& romanization)
 {
-    const QList<LyricLine> mainLines = parseLrcText(lrc);
-    const QList<LyricLine> transLines = translation ? parseLrcText(*translation) : QList<LyricLine>{};
-    const QList<LyricLine> romaLines = romanization ? parseLrcText(*romanization) : QList<LyricLine>{};
-
     std::map<double, LyricLine> merged;
-    for (const LyricLine& line : mainLines) merged[line.time] = line;
-    for (const LyricLine& line : transLines) {
-        const auto iterator = merged.find(line.time);
-        if (iterator != merged.end()) iterator->second.translation = line.text;
-    }
-    for (const LyricLine& line : romaLines) {
-        const auto iterator = merged.find(line.time);
-        if (iterator != merged.end()) iterator->second.romanization = line.text;
-    }
+    for (const LyricLine& line : parseLrcText(lrc)) merged[line.time] = line;
 
     QList<LyricLine> result;
     result.reserve(static_cast<qsizetype>(merged.size()));
     for (auto& entry : merged) result.append(entry.second);
+    attachByTime(translation, result, &LyricLine::translation);
+    attachByTime(romanization, result, &LyricLine::romanization);
     return result;
 }
 
+/// YRC 格式：`[行开始,行时长](字开始,字时长,0)字(字开始,字时长,0)字…`，单位毫秒。
+/// 开头可能有 `{"t":…,"c":[…]}` 形式的 JSON 元数据行，直接跳过。
 QList<LyricLine> LRCParser::parseYRC(const QString& yrc,
     const std::optional<QString>& translation, const std::optional<QString>& romanization)
 {
     QList<LyricLine> lines;
-    QRegularExpressionMatchIterator iterator = yrcLinePattern().globalMatch(yrc);
-    while (iterator.hasNext()) {
-        const QRegularExpressionMatch match = iterator.next();
-        const double startMs = parseDouble(match.captured(1));
+    for (QString rawLine : yrc.split(QLatin1Char('\n'))) {
+        while (rawLine.endsWith(QLatin1Char('\r'))) rawLine.chop(1);
+        const QRegularExpressionMatch match = yrcLinePattern().match(rawLine);
+        if (!match.hasMatch()) continue;
         const QString content = match.captured(3);
         const QList<LyricWord> words = parseYRCWords(content);
 
         LyricLine line;
-        line.time = startMs / 1000.0;
-        QString text;
-        for (const LyricWord& word : words) text += word.text;
-        line.text = text;
-        line.words = words;
+        line.time = parseDouble(match.captured(1)) / 1000.0;
+        // 没有逐字标签的行仍显示整行文字，只是没有逐字高亮
+        if (words.isEmpty()) {
+            line.text = content;
+        } else {
+            for (const LyricWord& word : words) line.text += word.text;
+            line.words = words;
+        }
         lines.append(line);
     }
-
-    if (translation && !translation->isEmpty()) {
-        std::map<double, QString> translationMap;
-        for (const LyricLine& line : parseLrcText(*translation)) translationMap[line.time] = line.text;
-        for (LyricLine& line : lines) {
-            const auto found = translationMap.find(line.time);
-            if (found != translationMap.end()) line.translation = found->second;
-        }
-    }
-
-    if (romanization && !romanization->isEmpty()) {
-        std::map<double, QString> romanizationMap;
-        for (const LyricLine& line : parseLrcText(*romanization)) romanizationMap[line.time] = line.text;
-        for (LyricLine& line : lines) {
-            const auto found = romanizationMap.find(line.time);
-            if (found != romanizationMap.end()) line.romanization = found->second;
-        }
-    }
-
     std::stable_sort(lines.begin(), lines.end(), byTime);
+    attachByTime(translation, lines, &LyricLine::translation);
+    attachByTime(romanization, lines, &LyricLine::romanization);
     return lines;
 }
 

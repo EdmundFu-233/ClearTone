@@ -71,6 +71,8 @@ private:
     bool m_isOwned = false;
     bool m_isSubscribing = false;
     bool m_isStreaming = false;
+    /// 曲目已全部拉完。下架、无版权的歌服务端不返回，所以不能拿数量和总数比
+    bool m_tracksComplete = false;
     bool m_playAllPending = false;
     QList<QUuid> m_playAllQueueSnapshot;
     std::optional<QString> m_pendingPlaylistID;

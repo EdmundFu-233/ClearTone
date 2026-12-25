@@ -9,97 +9,91 @@ public enum LRCParser {
         let transLines = translation.map { parseLRC($0) } ?? []
         let romaLines = romanization.map { parseLRC($0) } ?? []
 
-        // 合并翻译与音译（按时间对齐）
+        // 重复时间戳后者覆盖前者
         var merged: [TimeInterval: LyricLine] = [:]
         for line in mainLines {
             merged[line.time] = line
         }
-        for line in transLines {
-            if var existing = merged[line.time] {
-                existing.translation = line.text
-                merged[line.time] = existing
-            }
-        }
-        for line in romaLines {
-            if var existing = merged[line.time] {
-                existing.romanization = line.text
-                merged[line.time] = existing
-            }
-        }
+        var lines = merged.sorted { $0.key < $1.key }.map(\.value)
+        attach(transLines, to: &lines, at: \.translation)
+        attach(romaLines, to: &lines, at: \.romanization)
+        return lines
+    }
 
-        return merged.sorted { $0.key < $1.key }.map(\.value)
+    /// 把翻译/音译按时间戳挂到主歌词上。
+    ///
+    /// 时间一律换算成**整数毫秒**再比较：两种格式各自做浮点运算
+    /// （YRC 是 `ms / 1000`，LRC 是 `分*60 + 秒 + 小数`），同一时刻可能差一个 ulp，
+    /// 直接拿 Double 当字典键会零星丢翻译。LRC 常只有百分秒精度，
+    /// 所以没有精确命中时再放宽到 10ms 内最近的一行。
+    private static func attach(
+        _ extras: [LyricLine], to lines: inout [LyricLine],
+        at keyPath: WritableKeyPath<LyricLine, String?>
+    ) {
+        guard !extras.isEmpty else { return }
+        func milliseconds(_ time: TimeInterval) -> Int { Int((time * 1000).rounded()) }
+        var byTime: [Int: String] = [:]
+        for extra in extras { byTime[milliseconds(extra.time)] = extra.text }
+        for index in lines.indices {
+            let key = milliseconds(lines[index].time)
+            for distance in 0...10 {
+                if let text = byTime[key - distance] ?? byTime[key + distance] {
+                    lines[index][keyPath: keyPath] = text
+                    break
+                }
+            }
+        }
     }
 
     // MARK: - 逐字 YRC
+
+    private static let yrcLineRegex = try? NSRegularExpression(pattern: #"^\s*\[(\d+),(\d+)\](.*)$"#)
+    /// 时间标签在**字的前面**：`(start,duration,0)字`。
+    /// 字本身可以含括号，所以取「到下一个完整时间标签为止」，而不是「到下一个 ( 为止」。
+    private static let yrcWordRegex = try? NSRegularExpression(
+        pattern: #"\((\d+),(\d+),-?\d+\)((?:(?!\(\d+,\d+,-?\d+\)).)*)"#
+    )
+
+    /// YRC 格式（见 `api/public/docs/home.md` 的「歌词格式解析」）：
+    /// `[行开始,行时长](字开始,字时长,0)字(字开始,字时长,0)字…`，单位毫秒。
+    /// 文件开头可能有 `{"t":…,"c":[…]}` 形式的 JSON 元数据行，直接跳过。
     public static func parseYRC(_ yrc: String, translation: String? = nil, romanization: String? = nil) -> [LyricLine] {
-        // YRC 格式: [start,duration]word(start,duration,0)word...
-        // 示例: [12340,500]我(12340,200,0)们(12540,300,0)...
-        let pattern = #"\[(\d+),(\d+)\]([^\[]*)"#
-        guard let regex = try? NSRegularExpression(pattern: pattern) else { return [] }
+        guard let lineRegex = yrcLineRegex else { return [] }
 
         var lines: [LyricLine] = []
-        let nsString = yrc as NSString
-        let matches = regex.matches(in: yrc, range: NSRange(location: 0, length: nsString.length))
-
-        for match in matches {
-            guard match.numberOfRanges >= 4 else { continue }
+        for rawLine in yrc.components(separatedBy: .newlines) {
+            let nsString = rawLine as NSString
+            guard let match = lineRegex.firstMatch(
+                in: rawLine, range: NSRange(location: 0, length: nsString.length)
+            ) else { continue }
             let startMs = Double(nsString.substring(with: match.range(at: 1))) ?? 0
-            let durationMs = Double(nsString.substring(with: match.range(at: 2))) ?? 0
             let content = nsString.substring(with: match.range(at: 3))
-
-            let time = startMs / 1000.0
-            let words = parseYRCWords(content, baseTime: time)
-
-            let line = LyricLine(time: time, text: words.map(\.text).joined(), words: words)
-            lines.append(line)
+            let words = parseYRCWords(content)
+            // 没有逐字标签的行仍显示整行文字，只是没有逐字高亮
+            lines.append(LyricLine(
+                time: startMs / 1000.0,
+                text: words.isEmpty ? content : words.map(\.text).joined(),
+                words: words.isEmpty ? nil : words
+            ))
         }
+        lines.sort { $0.time < $1.time }
 
-        // 合并翻译
-        if let trans = translation, !trans.isEmpty {
-            let transLines = parseLRC(trans)
-            var transMap: [TimeInterval: String] = [:]
-            for t in transLines { transMap[t.time] = t.text }
-            for i in lines.indices {
-                if let transText = transMap[lines[i].time] {
-                    lines[i].translation = transText
-                }
-            }
-        }
-
-        // 合并音译（与翻译同理）。原先参数收下了却完全没用：
-        // 有逐字时间轴的歌（YRC）因此永远看不到音译，只有普通 LRC 能看到。
-        if let roma = romanization, !roma.isEmpty {
-            let romaLines = parseLRC(roma)
-            var romaMap: [TimeInterval: String] = [:]
-            for r in romaLines { romaMap[r.time] = r.text }
-            for i in lines.indices {
-                if let romaText = romaMap[lines[i].time] {
-                    lines[i].romanization = romaText
-                }
-            }
-        }
-
-        return lines.sorted { $0.time < $1.time }
+        attach(translation.map { parseLRC($0) } ?? [], to: &lines, at: \.translation)
+        attach(romanization.map { parseLRC($0) } ?? [], to: &lines, at: \.romanization)
+        return lines
     }
 
-    private static func parseYRCWords(_ content: String, baseTime: TimeInterval) -> [LyricWord] {
-        // 格式: word(start,duration,0)
-        let pattern = #"([^(]+)\((\d+),(\d+),\d+\)"#
-        guard let regex = try? NSRegularExpression(pattern: pattern) else { return [] }
-
-        var words: [LyricWord] = []
+    private static func parseYRCWords(_ content: String) -> [LyricWord] {
+        guard let regex = yrcWordRegex else { return [] }
         let nsString = content as NSString
-        let matches = regex.matches(in: content, range: NSRange(location: 0, length: nsString.length))
-
-        for match in matches {
-            guard match.numberOfRanges >= 4 else { continue }
-            let text = nsString.substring(with: match.range(at: 1))
-            let startMs = Double(nsString.substring(with: match.range(at: 2))) ?? 0
-            let durationMs = Double(nsString.substring(with: match.range(at: 3))) ?? 0
-            words.append(LyricWord(time: startMs / 1000.0, duration: durationMs / 1000.0, text: text))
+        return regex.matches(in: content, range: NSRange(location: 0, length: nsString.length)).map { match in
+            let startMs = Double(nsString.substring(with: match.range(at: 1))) ?? 0
+            let durationMs = Double(nsString.substring(with: match.range(at: 2))) ?? 0
+            return LyricWord(
+                time: startMs / 1000.0, duration: durationMs / 1000.0,
+                text: nsString.substring(with: match.range(at: 3))
+            )
         }
-
-        return words
     }
 
     // MARK: - 基础 LRC 解析

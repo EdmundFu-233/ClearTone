@@ -16,6 +16,7 @@ using LyricsProviderResolver = std::function<IMusicProvider*(const Song& song)>;
 class LyricsSession {
 public:
     explicit LyricsSession(LyricsProviderResolver resolve);
+    ~LyricsSession();
 
     std::function<void()> onChanged;
 
@@ -40,6 +41,8 @@ private:
 
     int m_token = 0;
     std::shared_ptr<LinkedCancellation> m_cts;
+    /// 协程挂起期间窗口可能已关闭，恢复后先看它再碰成员
+    std::shared_ptr<bool> m_alive = std::make_shared<bool>(true);
 };
 
 } // namespace ct
