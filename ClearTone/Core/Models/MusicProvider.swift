@@ -116,6 +116,8 @@ public struct SearchResult: Sendable {
     public var playlists: [Playlist]
     public var totalCount: Int
     public var hasMore: Bool
+    // 有后续页但本页全部重复时，只允许用户手动继续翻页。
+    var lastPageWasDuplicate = false
 
     public init(songs: [Song] = [], artists: [Artist] = [], albums: [Album] = [], playlists: [Playlist] = [], totalCount: Int = 0, hasMore: Bool = false) {
         self.songs = songs; self.artists = artists; self.albums = albums; self.playlists = playlists; self.totalCount = totalCount; self.hasMore = hasMore

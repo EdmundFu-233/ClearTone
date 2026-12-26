@@ -10,6 +10,7 @@ struct IOSNowPlayingView: View {
     @ObservedObject private var audioCache = AudioCacheManager.shared
     @StateObject private var lyrics = LyricsSession.neteaseOnly()
     @State private var lyricRefreshID = UUID()
+    @State private var loadedLyricsKey: String?
     @State private var showLyrics = false
     @State private var showQueue = false
     @State private var showLogin = false
@@ -34,9 +35,13 @@ struct IOSNowPlayingView: View {
                                 playbackControls
                                 SystemVolumeView().frame(height: 32).accessibilityLabel("系统音量与 AirPlay")
                                 secondaryActions(song)
-                                if player.sleepTimerRemaining > 0 {
-                                    Label("\(Int(ceil(player.sleepTimerRemaining / 60))) 分钟后暂停", systemImage: "moon.zzz")
-                                        .font(.caption).foregroundStyle(.secondary)
+                                if let end = player.sleepTimerEndDate {
+                                    let start = end.addingTimeInterval(-ceil(player.sleepTimerRemaining / 60) * 60)
+                                    TimelineView(.periodic(from: start, by: 60)) { context in
+                                        let minutes = Int(ceil(max(0, end.timeIntervalSince(context.date)) / 60))
+                                        Label("\(minutes) 分钟后暂停", systemImage: "moon.zzz")
+                                            .font(.caption).foregroundStyle(.secondary)
+                                    }
                                 }
                             }.frame(maxWidth: 440)
                         }
@@ -45,6 +50,16 @@ struct IOSNowPlayingView: View {
                         .padding(.bottom, wide ? 12 : 36)
                         .frame(maxWidth: wide ? 1000 : 520)
                         .frame(maxWidth: .infinity, minHeight: geometry.size.height)
+                    } else if let next = player.queue.currentItem?.song ?? player.queue.items.first?.song {
+                        VStack(spacing: 20) {
+                            IOSCover(url: next.coverURL, size: coverSize, cornerRadius: 24)
+                            Text("待播放").font(.subheadline).foregroundStyle(.secondary)
+                            Text(next.title).font(.title2.bold()).multilineTextAlignment(.center)
+                            Text(next.artistNames).foregroundStyle(.secondary)
+                            Button { player.resume() } label: { Label("开始播放", systemImage: "play.fill") }
+                                .buttonStyle(.borderedProminent).controlSize(.large)
+                            Button { showQueue = true } label: { Label("播放队列", systemImage: "music.note.list") }
+                        }.padding(.horizontal).frame(maxWidth: .infinity, minHeight: geometry.size.height)
                     } else {
                         ContentUnavailableView("还没有正在播放的歌曲", systemImage: "music.note", description: Text("到发现或资料库，选一首喜欢的音乐"))
                             .frame(minHeight: geometry.size.height)
@@ -66,9 +81,16 @@ struct IOSNowPlayingView: View {
                 ToolbarItem(placement: .primaryAction) { playbackMenu }
             }
         }
-        .onChange(of: songKey) { _, _ in lyrics.reset() }
-        .task(id: "\(songKey):\(lyricRefreshID)") {
+        .onChange(of: songKey) { _, _ in
+            loadedLyricsKey = nil
+            lyrics.reset()
+        }
+        .task(id: showLyrics ? "\(songKey):\(lyricRefreshID)" : nil) {
+            guard showLyrics, !Task.isCancelled else { return }
+            let key = "\(songKey):\(lyricRefreshID)"
+            guard loadedLyricsKey != key else { return }
             await lyrics.load(for: player.currentSong)
+            if !Task.isCancelled { loadedLyricsKey = key }
         }
         .task(id: player.currentSong?.coverURL) {
             let image = await CoverLoader.shared.load(url: player.currentSong?.coverURL, pointSize: 64)
@@ -272,6 +294,7 @@ private struct IOSLyricsPane: View {
     @EnvironmentObject private var player: PlayerController
     @EnvironmentObject private var settings: SettingsStore
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
     @ObservedObject var lyrics: LyricsSession
     let retry: () -> Void
     @State private var time: Double = 0
@@ -299,7 +322,7 @@ private struct IOSLyricsPane: View {
                             ForEach(lyrics.lines) { line in
                                 Button { player.commitSeek(to: max(0, line.time - settings.settings.lyricOffset)) } label: {
                                     VStack(alignment: .leading, spacing: 8) {
-                                        CTTimedLyricText(line: line, time: time + settings.settings.lyricOffset, isCurrent: currentID == line.id, active: IOSTheme.accent)
+                                        CTTimedLyricText(line: line, time: currentID == line.id ? time + settings.settings.lyricOffset : 0, isCurrent: currentID == line.id, active: IOSTheme.accent)
                                             .font(.title3.weight(.semibold))
                                         if let translation = line.translation, !translation.isEmpty {
                                             Text(translation).font(.subheadline).foregroundStyle(.secondary)
@@ -342,7 +365,17 @@ private struct IOSLyricsPane: View {
         .background(IOSTheme.surface, in: RoundedRectangle(cornerRadius: 24))
         .clipShape(RoundedRectangle(cornerRadius: 24))
         .onAppear { time = player.currentTime }
-        .onReceive(player.timePublisher) { time = $0 }
+        .onChange(of: lyrics.lines.first?.id) { _, _ in time = player.currentTime }
+        .onChange(of: settings.settings.lyricOffset) { _, _ in time = player.currentTime }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active { time = player.currentTime }
+        }
+        .onReceive(player.timePublisher) { value in
+            guard scenePhase == .active,
+                  LRCParser.highlightChanged(in: lyrics.lines, from: time, to: value,
+                                             offset: settings.settings.lyricOffset) else { return }
+            time = value
+        }
         .onChange(of: player.currentSong) { _, _ in time = player.currentTime; userScrolling = false }
     }
 }
@@ -356,39 +389,102 @@ struct IOSQueueView: View {
     @EnvironmentObject private var player: PlayerController
     @Environment(\.dismiss) private var dismiss
     @State private var clearing = false
+    @State private var clearSnapshot: [QueueItem] = []
+    @State private var locateRequest = 0
+    @State private var searching = false
+    @State private var query = ""
+
     var body: some View {
+        let rows = QueueSearch.matches(in: player.queue.items, query: query)
+        let filtering = !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let count = filtering ? "\(rows.count) / \(player.queue.count)" : "\(player.queue.count)"
         NavigationStack {
-            List {
-                if player.queue.items.isEmpty { ContentUnavailableView("队列为空", systemImage: "music.note.list") }
-                ForEach(player.queue.items) { item in
-                    Button {
-                        if player.queue.jumpTo(itemID: item.id) { player.playCurrent() }
-                    } label: {
-                        HStack {
-                            IOSCover(url: item.song.coverURL)
-                            VStack(alignment: .leading) { Text(item.song.title); Text(item.song.artistNames).font(.caption).foregroundStyle(.secondary) }
-                            Spacer()
-                            if player.queue.currentItem?.id == item.id { Image(systemName: "waveform") }
-                        }
-                    }.buttonStyle(.plain)
-                }.onDelete { indices in
-                    let ids = indices.map { player.queue.items[$0].id }
-                    // 先删非当前项，最后才删当前项。否则删当前项会立刻开始播放
-                    // 一个也在本批次里的「下一首」，随后它又被删掉 ——
-                    // 听感上是一串快速的乱切。
-                    let currentID = player.queue.currentItem?.id
-                    for id in ids where id != currentID { player.removeFromQueue(itemID: id) }
-                    if let currentID, ids.contains(currentID) { player.removeFromQueue(itemID: currentID) }
-                }.onMove { source, destination in player.moveQueueItems(fromOffsets: source, toOffset: destination) }
+            ScrollViewReader { proxy in
+                List {
+                    ForEach(rows) { item in
+                        let current = player.queue.currentItem?.id == item.id
+                        Button { player.jumpTo(itemID: item.id) } label: {
+                            HStack(spacing: 12) {
+                                IOSCover(url: item.song.coverURL)
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text(item.song.title).fontWeight(current ? .semibold : .regular)
+                                        .foregroundStyle(current ? IOSTheme.accent : Color.primary)
+                                    let subtitle = item.song.artists.isEmpty ? item.song.album?.name : item.song.artistNames
+                                    if !item.song.isPlayable {
+                                        Text(item.song.unavailableReason ?? "不可播放")
+                                            .font(.caption).foregroundStyle(.secondary)
+                                    } else if let subtitle, !subtitle.isEmpty {
+                                        Text(subtitle).font(.caption).foregroundStyle(.secondary)
+                                    }
+                                }.lineLimit(2)
+                                Spacer()
+                                if current {
+                                    Image(systemName: "waveform").foregroundStyle(IOSTheme.accent)
+                                        .accessibilityLabel("当前曲目")
+                                }
+                            }.contentShape(Rectangle())
+                        }.buttonStyle(.plain).disabled(!item.song.isPlayable)
+                            .moveDisabled(filtering)
+                    }.onDelete { indices in
+                        // Resolve against the displayed snapshot before mutating the queue.
+                        let ids = indices.map { rows[$0].id }
+                        let currentID = player.queue.currentItem?.id
+                        for id in ids where id != currentID { player.removeFromQueue(itemID: id) }
+                        if let currentID, ids.contains(currentID) { player.removeFromQueue(itemID: currentID) }
+                    }.onMove { source, destination in
+                        guard !filtering, player.queue.items == rows else { return }
+                        player.moveQueueItems(fromOffsets: source, toOffset: destination)
+                    }
+                }
+                .overlay {
+                    if player.queue.isEmpty {
+                        ContentUnavailableView("队列为空", systemImage: "music.note.list")
+                    } else if rows.isEmpty {
+                        ContentUnavailableView("没有匹配的歌曲", systemImage: "magnifyingglass")
+                    }
+                }
+                .task(id: locateRequest) {
+                    guard query.isEmpty, let id = player.queue.currentItem?.id else { return }
+                    proxy.scrollTo(id, anchor: .center)
+                }
             }
-            .navigationTitle("播放队列 · \(player.queue.items.count)").navigationBarTitleDisplayMode(.inline)
+            .searchable(text: $query, isPresented: $searching, placement: .navigationBarDrawer(displayMode: .always), prompt: "歌曲、歌手或专辑")
+            .onChange(of: player.queue.items) { _, items in
+                if items.isEmpty { query = "" }
+                if clearing && items != clearSnapshot { clearing = false }
+            }
+            .onChange(of: clearing) { _, showing in
+                if !showing { clearSnapshot = [] }
+            }
+            .navigationTitle("播放队列 · \(count)").navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } }
                 ToolbarItem(placement: .primaryAction) { EditButton() }
-                ToolbarItem(placement: .bottomBar) { Button("清空队列", role: .destructive) { clearing = true }.disabled(player.queue.items.isEmpty) }
+                ToolbarItemGroup(placement: .bottomBar) {
+                    Button {
+                        searching = false
+                        query = ""
+                        locateRequest += 1
+                    } label: {
+                        Label("定位当前", systemImage: "scope")
+                    }.disabled(player.queue.currentItem == nil)
+                    Spacer()
+                    if player.queue.currentItem != nil, !filtering {
+                        Text("第 \(player.queue.currentIndex + 1) 首")
+                            .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                        Spacer()
+                    }
+                    Button("清空队列", role: .destructive) {
+                        clearSnapshot = player.queue.items
+                        clearing = true
+                    }.disabled(player.queue.isEmpty || filtering)
+                }
             }
-            .confirmationDialog("清空队列并停止播放？", isPresented: $clearing, titleVisibility: .visible) {
-                Button("清空", role: .destructive) { player.clearQueue() }
+            .confirmationDialog("清空队列并停止播放？", isPresented: $clearing,
+                                titleVisibility: .visible, presenting: clearSnapshot) { snapshot in
+                Button("清空 \(snapshot.count) 首歌曲", role: .destructive) {
+                    player.clearQueue(ifMatching: snapshot)
+                }
             }
         }
     }

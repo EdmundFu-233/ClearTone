@@ -23,7 +23,6 @@ public class AppState: ObservableObject {
     @Published var selectedArtistID: String?
     /// 当前查看评论的歌曲（评论页）
     @Published var commentSong: Song?
-    @Published var searchQuery = ""
     #if os(macOS)
     let desktopSearch = SearchSession()
     @Published var desktopSearchType: SearchType = .song

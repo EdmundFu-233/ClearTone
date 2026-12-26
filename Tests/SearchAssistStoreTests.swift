@@ -69,6 +69,24 @@ final class SearchAssistStoreTests: XCTestCase {
         XCTAssertFalse(store.isLoadingSuggestions)
     }
 
+    func testReplacingQueryHidesOldSuggestionsBeforeDebounce() async throws {
+        let source = StubSource()
+        source.suggestions = [SearchSuggestion(kind: .artist, title: "旧歌手", targetID: "1")]
+        let store = makeStore(source: source)
+        store.querySuggestions("旧")
+        for _ in 0..<100 where store.suggestions.isEmpty {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(store.suggestions.count, 1)
+        store.querySuggestions("新")
+        XCTAssertTrue(store.suggestions.isEmpty)
+        XCTAssertTrue(store.isLoadingSuggestions)
+        store.clearSuggestions()
+        XCTAssertFalse(store.isLoadingSuggestions)
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(source.suggestionCalls, ["旧"])
+    }
+
     /// 联想失败不该把错误抛给用户 —— 静默清空即可
     func testSuggestionFailureIsSilent() async {
         let source = StubSource()

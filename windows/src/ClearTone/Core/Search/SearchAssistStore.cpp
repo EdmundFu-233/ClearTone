@@ -74,9 +74,12 @@ void SearchAssistStore::querySuggestions(const QString& keyword)
         return;
     }
     const int token = ++m_suggestionToken;
+    m_suggestions.clear();
+    m_isLoadingSuggestions = true;
     auto cts = std::make_shared<CancellationTokenSource>();
     m_debounceCts = cts;
     startOnLoop(debouncedFetchAsync(trimmed, token, cts, m_alive));
+    notifyChanged();
 }
 
 Task<void> SearchAssistStore::debouncedFetchAsync(

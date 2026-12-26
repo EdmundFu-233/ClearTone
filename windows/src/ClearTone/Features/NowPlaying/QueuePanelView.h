@@ -13,6 +13,7 @@
 
 class QHideEvent;
 class QLabel;
+class QLineEdit;
 class QListWidget;
 class QPushButton;
 
@@ -37,15 +38,23 @@ private:
         quint64 generation, CancellationToken token);
     void scheduleRefresh(bool structureChanged);
     void refresh();
+    void filterRows();
+    void locateCurrent();
+    void updatePosition();
     void activateRow(int row);
     void showContextMenu(const QPoint& position);
     void moveItem(const QUuid& id, int delta);
     void confirmClear();
     void refreshRowStates();
+    void updateRowState(int index);
+    quint64 m_entriesRevision = 0;
+    int m_playingRow = -1;
     int rowHeight() const;
 
+    QLineEdit* m_search = nullptr;
     QLabel* m_countText = nullptr;
     QListWidget* m_list = nullptr;
+    QPushButton* m_locate = nullptr;
     QPushButton* m_clear = nullptr;
     QLabel* m_emptyText = nullptr;
     bool m_refreshScheduled = false;

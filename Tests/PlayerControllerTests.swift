@@ -139,6 +139,22 @@ final class PlayerControllerTests: XCTestCase {
         player.clearQueue()
     }
 
+    func testStaleClearConfirmationCannotRemoveReplacementQueue() {
+        _ = Self.storageIsolated
+        let songs = [makeSong(id: "first"), makeSong(id: "last")]
+        player.queue.replace(with: songs)
+        let original = player.queue.items
+        player.queue.replace(with: songs)
+        let replacement = player.queue.items
+        player.clearQueue(ifMatching: original)
+        XCTAssertEqual(player.queue.items, replacement)
+        player.appendToQueue(makeSong(id: "more"))
+        player.clearQueue(ifMatching: replacement)
+        XCTAssertEqual(player.queue.count, 3)
+        player.clearQueue(ifMatching: player.queue.items)
+        XCTAssertTrue(player.queue.isEmpty)
+    }
+
     // 第二轮复核 #1：清空队列后，在途 URL 请求的迟到响应不得改状态/重建播放器
     func testClearQueueDiscardsInFlightURLRequest() async throws {
         _ = Self.storageIsolated

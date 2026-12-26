@@ -55,6 +55,20 @@ final class ResponseCacheIsolationTests: XCTestCase {
         XCTAssertEqual(b, ordered)
     }
 
+    func testPlaylistSnapshotsBoundTotalSongsAndNeverCacheTruncatedLists() async {
+        let provider = NeteaseProvider()
+        let song = Song(id: "a", title: "A", artists: [], source: .netease)
+        await provider.storePlaylistTracks(Array(repeating: song, count: 7_000), for: "old")
+        await provider.storePlaylistTracks(Array(repeating: song, count: 6_000), for: "new")
+        let old = await provider.cachedPlaylistTracks(id: "old")
+        let new = await provider.cachedPlaylistTracks(id: "new")
+        XCTAssertNil(old)
+        XCTAssertEqual(new?.songs.count, 6_000)
+        await provider.storePlaylistTracks(Array(repeating: song, count: 12_001), for: "new")
+        let oversized = await provider.cachedPlaylistTracks(id: "new")
+        XCTAssertNil(oversized)
+    }
+
     func testClearedPlaylistCacheCannotBeRestoredByOlderPaginationGeneration() async {
         let provider = NeteaseProvider()
         let oldGeneration = await provider.responseCacheGeneration

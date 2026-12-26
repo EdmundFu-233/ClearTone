@@ -364,6 +364,8 @@ public actor NeteaseProvider: MusicProvider {
 
     /// 歌单整表缓存的条数上限（每个 1000 首歌单约上千个 Song 对象）
     private static let playlistTrackCacheLimit = 8
+    // 同时约束整表总量。超大歌单仍然完整返回给页面，只跳过二次进入时的内存快照。
+    private static let cachedSongLimit = 12_000
 
     /// 歌单曲目缓存命中结果。
     public struct PlaylistTrackCacheHit: Sendable {
@@ -390,14 +392,15 @@ public actor NeteaseProvider: MusicProvider {
     /// 写入即刷新 `cachedAt`，让「刚校准过的清单」重新进入可信窗口。
     func storePlaylistTracks(_ songs: [Song], for id: String, expectedGeneration: Int? = nil) {
         if let expectedGeneration, expectedGeneration != responseCacheGeneration { return }
-        playlistTrackCache[id] = (songs, Date())
-        // 硬上限：原实现只在 >16 后按 TTL 过滤，若都未过期则无限增长
-        guard playlistTrackCache.count > Self.playlistTrackCacheLimit else { return }
-        let ordered = playlistTrackCache.sorted { $0.value.cachedAt < $1.value.cachedAt }
-        let overflow = playlistTrackCache.count - Self.playlistTrackCacheLimit
-        for (key, _) in ordered.prefix(overflow) {
-            playlistTrackCache.removeValue(forKey: key)
+        playlistTrackCache[id] = nil
+        guard songs.count <= Self.cachedSongLimit else { return }
+        var count = playlistTrackCache.values.reduce(0) { $0 + $1.songs.count }
+        while playlistTrackCache.count >= Self.playlistTrackCacheLimit || count + songs.count > Self.cachedSongLimit {
+            guard let oldest = playlistTrackCache.min(by: { $0.value.cachedAt < $1.value.cachedAt }) else { break }
+            count -= oldest.value.songs.count
+            playlistTrackCache[oldest.key] = nil
         }
+        playlistTrackCache[id] = (songs, Date())
     }
 
     /// 歌单曲目分页并发拉取：最多 maxConcurrent 个请求同时进行，按页序 yield，调用方可边收边渲染。
@@ -1218,40 +1221,31 @@ public actor NeteaseProvider: MusicProvider {
     }
 
     func cachedResponse(forKey key: String) -> Data? {
-        guard let entry = responseCache[key], entry.expiresAt > Date() else { return nil }
+        guard let entry = responseCache[key] else { return nil }
+        guard entry.expiresAt > Date() else {
+            removeResponse(forKey: key)
+            return nil
+        }
         return entry.data
     }
 
     func cacheResponse(_ data: Data, forKey key: String, ttl: TimeInterval, generation: Int) {
         guard generation == responseCacheGeneration, ttl > 0 else { return }
-        responseCacheBytes += data.count - (responseCache[key]?.data.count ?? 0)
-        responseCache[key] = CacheEntry(data: data, expiresAt: Date().addingTimeInterval(ttl))
-        enforceResponseCacheLimits()
-    }
-
-    private func pruneExpiredCache() {
+        removeResponse(forKey: key)
+        guard data.count <= Self.responseCacheByteLimit else { return }
         let now = Date()
-        let before = responseCache
-        responseCache = responseCache.filter { $0.value.expiresAt > now }
-        responseCacheBytes -= before.reduce(0) { sum, entry in
-            responseCache[entry.key] == nil ? sum + entry.value.data.count : sum
-        }
-        if responseCacheBytes < 0 { responseCacheBytes = 0 }
-    }
-
-    /// 硬上限：先清过期，再按最接近过期优先淘汰，直到同时满足条数与字节预算。
-    /// 过期项每次都清（一次 filter，开销可忽略）：它们虽然不会被读取命中，
-    /// 但不清理就会一直占着内存与字节预算。
-    private func enforceResponseCacheLimits() {
-        pruneExpiredCache()
+        responseCache[key] = CacheEntry(data: data, expiresAt: now.addingTimeInterval(ttl))
+        responseCacheBytes += data.count
+        // 只收集过期键，不重建整个字典或再次遍历所有响应来统计容量。
+        let expired = responseCache.compactMap { $0.value.expiresAt <= now ? $0.key : nil }
+        for key in expired { removeResponse(forKey: key) }
         guard responseCache.count > Self.responseCacheEntryLimit
                 || responseCacheBytes > Self.responseCacheByteLimit else { return }
         let ordered = responseCache.sorted { $0.value.expiresAt < $1.value.expiresAt }
-        for (key, entry) in ordered {
+        for (key, _) in ordered {
             if responseCache.count <= Self.responseCacheEntryLimit,
                responseCacheBytes <= Self.responseCacheByteLimit { break }
-            responseCache.removeValue(forKey: key)
-            responseCacheBytes -= entry.data.count
+            removeResponse(forKey: key)
         }
     }
 
@@ -1272,12 +1266,8 @@ public actor NeteaseProvider: MusicProvider {
                 let path = Self.path(ofCacheKey: $0)
                 return path == prefix || path.hasPrefix(prefix + "/")
             }
-            for key in hit {
-                responseCacheBytes -= responseCache[key]?.data.count ?? 0
-                responseCache.removeValue(forKey: key)
-            }
+            for key in hit { removeResponse(forKey: key) }
         }
-        if responseCacheBytes < 0 { responseCacheBytes = 0 }
     }
 
     /// 从缓存键里取出路径部分。注意两种分隔符都要处理：

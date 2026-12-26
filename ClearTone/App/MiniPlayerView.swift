@@ -12,7 +12,7 @@ struct MiniPlayerView: View {
         VStack(spacing: CTSpacing.sm) {
             // 封面与信息
             HStack(spacing: CTSpacing.md) {
-                CoverImage(url: player.currentSong?.coverURL, size: 48) {
+                CoverImage(url: (player.currentSong ?? player.queue.currentItem?.song)?.coverURL, size: 48) {
                     RoundedRectangle(cornerRadius: CTRadius.small)
                         .fill(CTColors.overlay(for: colorScheme))
                         .overlay(Image(systemName: "music.note").foregroundStyle(.secondary))
@@ -21,10 +21,10 @@ struct MiniPlayerView: View {
                 .cornerRadius(CTRadius.small)
 
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(player.currentSong?.title ?? "未在播放")
+                    Text(player.currentSong?.title ?? player.queue.currentItem?.song.title ?? "未在播放")
                         .font(CTTypography.bodyMedium)
                         .lineLimit(1)
-                    ArtistNameLinks(artists: player.currentSong?.artists ?? [])
+                    ArtistNameLinks(artists: player.currentSong?.artists ?? player.queue.currentItem?.song.artists ?? [])
                 }
 
                 Spacer()
@@ -67,7 +67,7 @@ struct MiniPlayerView: View {
                     Image(systemName: player.playbackState.isPlayIntentActive ? "pause.fill" : "play.fill")
                         .font(.title2)
                 }
-                .disabled(player.currentSong == nil)
+                .disabled(!player.canPlayOrResume)
                 .accessibilityLabel(player.playbackState.isPlayIntentActive ? L10n.Common.pause : L10n.Common.play)
 
                 Spacer()

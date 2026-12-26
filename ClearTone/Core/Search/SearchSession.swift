@@ -8,7 +8,7 @@ import Combine
 ///
 /// 三条不变量：
 /// 1. `draftQuery` 只是草稿。**只有 `submit()` 才会把草稿变成一次真正的查询**。
-/// 2. 分页 / 重试 / 登录态变化后的重搜只读 `activeQuery`/`activeType`
+/// 2. 分页和失败重试只读 `activeQuery`/`activeType`
 ///    ——也就是产生当前结果集的那次提交，绝不读草稿。否则用户改了几个字没按回车，
 ///    下一个滚动就会拿新词去翻页并追加到旧结果后面。
 /// 3. 每次提交/重置/离页都递增 `generation`，所有迟到回调一律丢弃：
@@ -39,6 +39,10 @@ final class SearchSession: ObservableObject {
     /// 是否已有结果集（登录态变化时决定要不要重搜）
     var hasActiveQuery: Bool { activeQuery != nil }
 
+    var keyword: String { draftQuery.trimmingCharacters(in: .whitespacesAndNewlines) }
+    var hasUnsubmittedDraft: Bool { !keyword.isEmpty && keyword != activeQuery }
+    var lastSubmittedQuery: String? { activeQuery ?? interrupted?.query }
+    private var interrupted: (query: String, type: SearchType)?
     private var generation = 0
     private var searchTask: Task<Void, Never>?
     private var loadMoreTask: Task<Void, Never>?
@@ -52,9 +56,34 @@ final class SearchSession: ObservableObject {
 
     // MARK: - 查询
 
+    // 键盘删除、系统搜索框清除和工具栏的 × 共享同一个重置入口。
+    func editDraft(_ text: String) {
+        guard text != draftQuery else { return }
+        if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            reset()
+        } else {
+            draftQuery = text
+        }
+    }
+
+    /// 只重启用户已提交且离页时被取消的首页。普通草稿或已加载的分页不发请求。
+    func resumeInterruptedSearch(type: SearchType) {
+        guard let pending = interrupted else { return }
+        guard pending.type == type else { interrupted = nil; return }
+        guard pending.query == keyword else { return }
+        start(query: pending.query, type: type)
+    }
+
+    /// 收起建议时复用已加载的结果。原请求若在离页时被取消，只重启那一次提交。
+    func returnToLastSearch() {
+        guard let query = lastSubmittedQuery else { return }
+        draftQuery = query
+        if let pending = interrupted { start(query: pending.query, type: pending.type) }
+    }
+
     /// 提交当前草稿（回车 / 切换搜索类型）。空草稿不发起请求。
     func submit(type: SearchType) {
-        let query = draftQuery.trimmingCharacters(in: .whitespaces)
+        let query = keyword
         guard !query.isEmpty else { return }
         start(query: query, type: type)
     }
@@ -71,7 +100,7 @@ final class SearchSession: ObservableObject {
     /// 登录态变化后重搜：草稿优先（输入框里写的就是它，界面与结果才对得上），
     /// 草稿已空则退回到已提交查询。
     func refreshDataContext(type: SearchType) {
-        if draftQuery.trimmingCharacters(in: .whitespaces).isEmpty {
+        if keyword.isEmpty {
             guard let query = activeQuery else { return }
             start(query: query, type: activeType ?? type)
             return
@@ -80,6 +109,7 @@ final class SearchSession: ObservableObject {
     }
 
     private func start(query: String, type: SearchType) {
+        interrupted = nil
         generation += 1
         let generation = self.generation
         searchTask?.cancel()
@@ -159,6 +189,7 @@ final class SearchSession: ObservableObject {
 
     /// 清空搜索（输入框叉号）：作废在途请求并重置结果、分页、加载与错误态
     func reset() {
+        interrupted = nil
         generation += 1
         searchTask?.cancel()
         searchTask = nil
@@ -190,7 +221,7 @@ final class SearchSession: ObservableObject {
         // 而 `result` 还是上一份结果集的。只保留 result 会留下「身份=新查询 / 数据=旧结果」
         // 的错配：回到页面时 onAppear 因为 `activeQuery` 已等于输入词而不再重搜，
         // 界面用新类型的形态渲染旧数据，`loadMore` 还会把新查询的第 2 页追加进旧列表。
-        // 丢弃这份未落地的身份与旧结果，回到页面时 onAppear 会按输入词重新发起搜索。
+        // 中断的请求单独记录，回页时只恢复已提交的查询。
         let hadInFlightSearch = isLoading
         generation += 1
         searchTask?.cancel()
@@ -198,6 +229,7 @@ final class SearchSession: ObservableObject {
         loadMoreTask?.cancel()
         loadMoreTask = nil
         if hadInFlightSearch {
+            if let activeQuery, let activeType { interrupted = (activeQuery, activeType) }
             activeQuery = nil
             activeType = nil
             result = nil
@@ -214,6 +246,7 @@ final class SearchSession: ObservableObject {
 extension SearchResult {
     // 搜索排名可能在翻页间变化。保留首次出现的位置，翻页仍按服务端页码推进。
     mutating func appendPage(_ page: SearchResult, type: SearchType) {
+        let previousCount = loadedCount
         func appendUnique<Item: Identifiable>(_ incoming: [Item], to rows: inout [Item]) {
             var seen = Set(rows.map(\.id))
             rows.append(contentsOf: incoming.filter { seen.insert($0.id).inserted })
@@ -226,6 +259,7 @@ extension SearchResult {
         }
         if page.totalCount > 0 { totalCount = page.totalCount }
         hasMore = page.hasMore && !page.isEmpty
+        lastPageWasDuplicate = hasMore && loadedCount == previousCount
     }
 
     // 在去重前按返回页大小判断。明确的 hasMore 优先于估算。

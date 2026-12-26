@@ -13,6 +13,10 @@ struct ClearToneiOSApp: App {
                 .environmentObject(player)
                 .environmentObject(settings)
                 .tint(IOSTheme.accent)
+                .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
+                    CoverLoader.shared.releaseMemoryCache()
+                    Task { await NeteaseProvider.shared.clearCache() }
+                }
                 .onChange(of: scenePhase) { _, phase in
                     if phase != .active { Task { await player.persistNow() } }
                 }

@@ -23,7 +23,11 @@ struct AppCommands: Commands {
 
             // ⌘F 聚焦搜索框。用 Button + 通知而不是自定义 action，
             // 这样系统搜索菜单项仍然可用，且不会抢走输入框里的空格键。
-            Button("搜索") { NotificationCenter.default.post(name: .cleartoneFocusSearch, object: nil) }
+            Button("搜索") {
+                let inQueue = appState?.showQueue == true && !PlayerController.shared.queue.isEmpty
+                    && appState?.isNowPlayingExpanded != true
+                NotificationCenter.default.post(name: inQueue ? .cleartoneFocusQueueSearch : .cleartoneFocusSearch, object: nil)
+            }
                 .keyboardShortcut("f", modifiers: .command)
 
             Button("设置…") { appState?.switchToTopLevel(.settings) }
@@ -122,5 +126,6 @@ struct AppCommands: Commands {
 
 extension Notification.Name {
     /// 聚焦搜索框。工具栏的 SearchField 监听它来实现 ⌘F。
+    static let cleartoneFocusQueueSearch = Notification.Name("com.cleartone.focusQueueSearch")
     static let cleartoneFocusSearch = Notification.Name("com.cleartone.focusSearch")
 }

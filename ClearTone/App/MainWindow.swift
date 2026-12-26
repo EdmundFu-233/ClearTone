@@ -206,7 +206,7 @@ struct ToolbarView: View {
                     .font(CTTypography.bodyMedium)
                     .foregroundStyle(.secondary)
             } else {
-                SearchField()
+                SearchField(session: appState.desktopSearch)
                     .frame(maxWidth: 360)
                     .focused($isSearchFocused)
             }
@@ -226,22 +226,21 @@ struct ToolbarView: View {
 struct SearchField: View {
     @EnvironmentObject var appState: AppState
 
-    /// 直接绑定 `appState.searchQuery`，不要用本地 @State：
-    /// 本地副本与全局状态会各说各话 —— 从搜索页返回时输入框是空的，
-    /// 而搜索页里还留着上次的关键词。
+    @ObservedObject var session: SearchSession
+
     var body: some View {
         HStack {
             Image(systemName: "magnifyingglass")
                 .foregroundStyle(.secondary)
-            TextField("搜索歌曲、歌手、专辑、歌单", text: $appState.searchQuery)
+            TextField("搜索歌曲、歌手、专辑、歌单", text: Binding(get: { session.draftQuery }, set: { session.editDraft($0) }))
                 .textFieldStyle(.plain)
                 .onSubmit {
-                    guard !appState.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-                    appState.pendingToolbarSearch = appState.searchQuery
+                    guard !session.keyword.isEmpty else { return }
+                    appState.pendingToolbarSearch = session.keyword
                     appState.switchToTopLevel(.search)
                 }
-            if !appState.searchQuery.isEmpty {
-                Button(action: { appState.searchQuery = "" }) {
+            if !session.draftQuery.isEmpty {
+                Button(action: { session.reset() }) {
                     Image(systemName: "xmark.circle.fill")
                         .foregroundStyle(.secondary)
                 }

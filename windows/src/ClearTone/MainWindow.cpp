@@ -958,7 +958,11 @@ bool MainWindow::handleKeyPress(QKeyEvent* event, QWidget* target)
     if (modifiers == Qt::NoModifier && event->key() == Qt::Key_Escape) {
         AppState& app = AppState::shared();
         if (app.isLoginPresented()) app.setIsLoginPresented(false);
-        else if (app.showQueue()) app.setShowQueue(false);
+        else if (app.showQueue()) {
+            auto* search = m_queueOverlay->findChild<QLineEdit*>(QStringLiteral("ctQueueSearch"));
+            if (search && !search->text().isEmpty()) search->clear();
+            else app.setShowQueue(false);
+        }
         else if (app.isNowPlayingExpanded()) app.setIsNowPlayingExpanded(false);
         else return false;
         return true;
@@ -973,6 +977,14 @@ bool MainWindow::handleKeyPress(QKeyEvent* event, QWidget* target)
         return true;
     }
     if (!ctrl || alt || modifiers.testFlag(Qt::MetaModifier)) return false;
+    if (!shift && event->key() == Qt::Key_F && m_activeOverlay == m_queueOverlay && m_queueOverlay) {
+        auto* search = m_queueOverlay->findChild<QLineEdit*>(QStringLiteral("ctQueueSearch"));
+        if (search && search->isVisible()) {
+            search->setFocus();
+            search->selectAll();
+            return true;
+        }
+    }
     if (!shift && event->key() == Qt::Key_F && !m_activeOverlay) {
         focusSearch();
         return true;

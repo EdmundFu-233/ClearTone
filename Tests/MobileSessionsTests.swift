@@ -14,6 +14,9 @@ private actor MobileFixtureProvider: MobileLoginProvider {
     private(set) var orderedIDPages: [[String]] = []
     private var trackCount = 250
     private var useOrderedTrackIDs = false
+    private var repeatFirstPage = false
+    private(set) var refreshedPages: [Int] = []
+    func setRepeatFirstPage(_ value: Bool) { repeatFirstPage = value }
     func setOrderedTrackIDs(_ value: Bool) { useOrderedTrackIDs = value }
     func setTrackCount(_ value: Int) { trackCount = value }
     func holdAccount(_ gate: ManualGate) { accountGate = gate }
@@ -51,6 +54,7 @@ private actor MobileFixtureProvider: MobileLoginProvider {
         orderedTrackIDs: [String]?
     ) async throws -> [Song] {
         pages.append(page)
+        if forceRefresh { refreshedPages.append(page) }
         let gate = trackGate; trackGate = nil
         if let gate { await gate.wait() }
         if failPage { failPage = false; throw MusicError.networkUnavailable }
@@ -59,6 +63,7 @@ private actor MobileFixtureProvider: MobileLoginProvider {
             orderedIDPages.append(slice)
             return slice.map { Song(id: $0, title: "track", artists: [], source: .netease) }
         }
+        if repeatFirstPage, page == 2 { return (0..<limit).map { song(id, $0) } }
         let count = page < 3 ? 100 : 50
         return (0..<count).map { song(id, (page - 1) * limit + $0) }
     }
@@ -173,7 +178,8 @@ final class MobileSessionsTests: XCTestCase {
         await session.loadMore()
         XCTAssertEqual(session.songs.count, 100)
         XCTAssertNotNil(session.errorMessage)
-        await session.loadMore()
+        XCTAssertTrue(session.isPageFailure)
+        await session.retry()
         XCTAssertEqual(session.songs.count, 200)
         XCTAssertNil(session.errorMessage)
         let pages = await provider.pages
@@ -223,8 +229,87 @@ final class MobileSessionsTests: XCTestCase {
         XCTAssertEqual(session.songs.count, 250)
     }
 
-    /// 专辑/歌手分支原先直接 `songs = detail.tracks` 没过去重。
-    /// 上游返回重复 id 时 SwiftUI 的 `ForEach` 会因为 Identifiable 重复而崩溃。
+    func testRepeatedFullPageWithoutCountStopsPlayAllAndRetriesSamePage() async {
+        let provider = MobileFixtureProvider()
+        await provider.setTrackCount(0)
+        await provider.setRepeatFirstPage(true)
+        let session = MobileCollectionSession(provider: provider)
+        await session.load(.playlist("A"))
+        let result = await session.preparePlayAll()
+        XCTAssertNil(result)
+        XCTAssertNotNil(session.playAllError)
+        XCTAssertEqual(session.songs.count, 100)
+        await provider.setRepeatFirstPage(false)
+        await session.retry()
+        XCTAssertNil(session.playAllError)
+        XCTAssertEqual(session.songs.count, 200)
+        let pages = await provider.pages
+        XCTAssertEqual(pages, [1, 2, 2])
+    }
+
+    func testRefreshRetryWithExistingSongsReloadsFirstPageAndRetainsContext() async {
+        let provider = MobileFixtureProvider()
+        let session = MobileCollectionSession(provider: provider)
+        await session.load(.playlist("A"), contextKey: "user")
+        await session.loadMore()
+        await provider.setFailure(page: true)
+        await session.load(.playlist("A"), forceRefresh: true, contextKey: "user")
+        XCTAssertEqual(session.songs.count, 200)
+        XCTAssertNotNil(session.errorMessage)
+        XCTAssertFalse(session.isPageFailure)
+        await session.retry()
+        XCTAssertNil(session.errorMessage)
+        XCTAssertEqual(session.songs.count, 100)
+        await session.load(.playlist("A"), contextKey: "user")
+        let pages = await provider.pages
+        let refreshed = await provider.refreshedPages
+        XCTAssertEqual(pages, [1, 2, 1, 1])
+        XCTAssertEqual(refreshed, [1, 1])
+    }
+
+    func testRefreshLocksOldPagesAndPlayAllWhileKeepingSongsVisible() async {
+        let provider = MobileFixtureProvider()
+        let session = MobileCollectionSession(provider: provider)
+        await session.load(.playlist("A"))
+        let gate = ManualGate()
+        await provider.holdTracks(gate)
+        let refresh = Task { await session.load(.playlist("A"), forceRefresh: true) }
+        while await provider.pages.count < 2 { await Task.yield() }
+        XCTAssertTrue(session.isLoading)
+        XCTAssertEqual(session.songs.count, 100)
+        await session.loadMore()
+        let play = await session.preparePlayAll()
+        XCTAssertNil(play)
+        gate.open()
+        await refresh.value
+        let pages = await provider.pages
+        XCTAssertEqual(pages, [1, 1])
+        XCTAssertFalse(session.isLoading)
+        XCTAssertEqual(session.songs.count, 100)
+    }
+
+    func testSecondPlayAllCannotRaceFirstWhileFetchingPages() async {
+        let provider = MobileFixtureProvider()
+        let session = MobileCollectionSession(provider: provider)
+        await session.load(.playlist("A"))
+        let gate = ManualGate()
+        await provider.holdTracks(gate)
+        let first = Task { await session.preparePlayAll() }
+        while await provider.pages.count < 2 { await Task.yield() }
+        let watchdog = Task {
+            try await Task.sleep(for: .seconds(2))
+            gate.open()
+        }
+        let duplicate = await session.preparePlayAll()
+        watchdog.cancel()
+        XCTAssertNil(duplicate)
+        XCTAssertTrue(session.isPreparingPlayAll)
+        gate.open()
+        let completed = await first.value
+        XCTAssertEqual(completed?.count, 250)
+        XCTAssertFalse(session.isPreparingPlayAll)
+    }
+
     func testPreparePlayAllLoadsEveryPageInOrderWithoutDuplicates() async {
         let provider = MobileFixtureProvider()
         let session = MobileCollectionSession(provider: provider)

@@ -12,8 +12,10 @@ enum PlaybackRestorePolicy {
     /// - Parameters:
     ///   - saved: 队列文件里保存的进度
     ///   - restorePosition: 设置页开关
-    static func restoredPosition(saved: TimeInterval, restorePosition: Bool) -> TimeInterval {
+    ///   - duration: 已知时长时，播完的曲目下次从头开始，避免只播放最后一瞬。
+    static func restoredPosition(saved: TimeInterval, restorePosition: Bool, duration: TimeInterval = 0) -> TimeInterval {
         guard restorePosition, saved.isFinite, saved >= 0 else { return 0 }
+        if duration.isFinite, duration > 0, saved >= duration { return 0 }
         return saved
     }
 }

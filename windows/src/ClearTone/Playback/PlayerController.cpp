@@ -67,6 +67,7 @@ QString PlayerController::rateLabel(float rate)
 
 float PlayerController::resolveRestoredPlaybackRate(float value)
 {
+    if (!std::isfinite(value)) return 1.0f;
     const QList<float>& rates = availableRates();
     for (const float rate : rates) {
         if (rate == value) return value;
@@ -271,7 +272,8 @@ void PlayerController::onPlayableFailed(
     handlePlayError(error, song);
 }
 
-void PlayerController::startPlayback(const QUrl& url, const Song& song, quint64 generation)
+// resume 可能传入 *m_pendingUrl，重置前须持有一份独立的 URL。
+void PlayerController::startPlayback(QUrl url, const Song& song, quint64 generation)
 {
     detachCurrentMedia();
     m_pendingUrl.reset();
@@ -565,7 +567,7 @@ void PlayerController::resume()
             playCurrent();
         } else if (!m_queue.items.isEmpty()) {
             m_queue.jumpTo(m_queue.items.first().id);
-            notifyQueueChanged();
+            notifyQueueChanged(false);
             playCurrent();
         }
         return;
@@ -611,6 +613,7 @@ void PlayerController::beginRestoredPlayback(bool autoplay)
 {
     if (!m_currentSong) return;
     if (m_hasActiveMedia) return;
+    if (autoplay) recordHistory(*m_currentSong);
     beginPlay(*m_currentSong, m_currentTime > 0 ? std::optional<double>(m_currentTime) : std::nullopt, autoplay);
 }
 
@@ -653,7 +656,7 @@ void PlayerController::next()
 {
     QueueItem* item = m_queue.next();
     if (item == nullptr) return;
-    notifyQueueChanged();
+    notifyQueueChanged(false);
     playSong(item->song);
 }
 
@@ -666,13 +669,14 @@ void PlayerController::previous()
     }
     QueueItem* item = m_queue.previous();
     if (item == nullptr) return;
-    notifyQueueChanged();
+    notifyQueueChanged(false);
     playSong(item->song);
 }
 
 void PlayerController::previewSeek(double time)
 {
     if (!std::isfinite(time)) return;
+    time = qBound(0.0, time, m_duration > 0 ? m_duration : std::numeric_limits<double>::max());
     m_isUserSeeking = true;
     setCurrentTime(time);
     if (timeUpdated) timeUpdated(time);
@@ -681,18 +685,19 @@ void PlayerController::previewSeek(double time)
 void PlayerController::commitSeek(double time)
 {
     if (!std::isfinite(time)) return;
+    time = qBound(0.0, time, m_duration > 0 ? m_duration : std::numeric_limits<double>::max());
     cancelCacheDownload();
     cancelStallWatch();
     m_isUserSeeking = true;
     setCurrentTime(time);
-    m_lastPlaybackPosition = std::max(0.0, time); // 出错重试、换音质都从这里接着播
+    m_lastPlaybackPosition = time; // 出错重试、换音质都从这里接着播
     if (timeUpdated) timeUpdated(time);
     m_seekToken += 1;
-    if (m_engine && m_engineStarted && m_hasActiveMedia) {
-        m_engine->setPosition(std::max(0.0, time));
-    } else if (m_pendingUrl) {
+    // 换音质、重试或初次加载时，用户最后一次拖动优先于旧的恢复位置。
+    if (m_isLoadInFlight || m_pendingUrl || m_pendingRestoreTime || m_playbackState.isLoading()) {
         m_pendingRestoreTime = time;
     }
+    if (m_engine && m_engineStarted && m_hasActiveMedia) m_engine->setPosition(time);
     m_isUserSeeking = false;
     startStallWatch();
     updateNowPlayingElapsedTime();
@@ -714,7 +719,7 @@ void PlayerController::seekBy(double seconds)
 void PlayerController::setPlayMode(PlayMode mode)
 {
     m_queue.mode = mode;
-    notifyQueueChanged();
+    notifyQueueChanged(false);
     persistState();
 }
 
@@ -778,16 +783,18 @@ void PlayerController::removeFromQueue(const QUuid& itemID)
 {
     const bool wasCurrent = m_currentSong && m_queue.currentItem() && m_queue.currentItem()->id == itemID;
     const bool removedLastCurrent = wasCurrent && m_queue.currentIndex == m_queue.items.size() - 1;
+    const bool keepPlaying = m_playbackState.isPlayIntentActive();
     if (!m_queue.remove(itemID)) return;
     notifyQueueChanged();
-    persistState();
-    if (!wasCurrent) return;
-    if (removedLastCurrent) {
+    if (!wasCurrent) {
+        persistState();
+    } else if (removedLastCurrent || !m_queue.currentItem()) {
         stopPlayback();
-    } else if (m_queue.currentItem() != nullptr) {
+    } else if (keepPlaying) {
         playSong(m_queue.currentItem()->song);
     } else {
-        stopPlayback();
+        // 整理暂停的队列不应拉流、写入收听记录或突然出声。
+        stopPlayback(m_queue.currentItem()->song);
     }
 }
 
@@ -808,7 +815,7 @@ void PlayerController::moveQueueItems(int fromIndex, int toIndex)
 void PlayerController::jumpTo(const QUuid& itemID)
 {
     if (m_queue.jumpTo(itemID) && m_queue.currentItem() != nullptr) {
-        notifyQueueChanged();
+        notifyQueueChanged(false);
         playSong(m_queue.currentItem()->song);
     }
 }
@@ -884,7 +891,7 @@ QualityLevel PlayerController::effectiveQualityFor(const QString& songID) const
 
 void PlayerController::reloadCurrentSongForQualityChange()
 {
-    if (!m_currentSong) return;
+    if (!m_currentSong || m_playbackState.kind == PlaybackState::Kind::Idle) return;
     // 启动恢复的歌曲处于静止暂停态（尚未开始加载或创建播放引擎）时，
     // 切换音质或恢复 VIP 状态不得提前发起加载或自动播放，必须等用户主动点击播放。
     if (!m_hasActiveMedia && !m_isLoadInFlight && !m_pendingUrl && !m_recoveryError) return;
@@ -930,6 +937,7 @@ void PlayerController::saveSongQualityOverrides()
 
 void PlayerController::setPlaybackRate(float rate)
 {
+    if (!std::isfinite(rate)) return;
     const float clamped = std::min(std::max(rate, 0.25f), 3.0f);
     if (std::abs(clamped - m_playbackRate) < 0.0001f) return;
     setPlaybackRateValue(clamped);
@@ -993,7 +1001,7 @@ void PlayerController::handleTrackEnded()
     cancelPlaybackWork();
     QueueItem* item = m_queue.handleEnded();
     if (item != nullptr) {
-        notifyQueueChanged();
+        notifyQueueChanged(false);
         playSong(item->song);
     } else {
         // 最后一次时间回调可能停在结尾前一小段，补到结尾才会判定为「已播完，从头来」
@@ -1174,7 +1182,8 @@ bool PlayerController::loadPersistedState(bool restorePosition)
     setCurrentSong(m_queue.currentItem() != nullptr ? std::optional<Song>(m_queue.currentItem()->song)
                                                    : std::nullopt);
     setDuration(m_currentSong ? m_currentSong->duration : 0);
-    setCurrentTime(restorePosition ? data->currentTime : 0);
+    m_lastPlaybackPosition = data->restoredPosition(restorePosition);
+    setCurrentTime(m_lastPlaybackPosition);
     if (m_currentSong) {
         setPlaybackState(makeState(PlaybackState::Kind::Paused, m_currentSong->id));
     }
@@ -1182,7 +1191,7 @@ bool PlayerController::loadPersistedState(bool restorePosition)
     return m_currentSong.has_value();
 }
 
-void PlayerController::stopPlayback()
+void PlayerController::stopPlayback(std::optional<Song> pausedSong)
 {
     m_generation += 1;
     cancelPlaybackWork();
@@ -1194,8 +1203,8 @@ void PlayerController::stopPlayback()
     m_isLoadInFlight = false;
     m_isUserSeeking = false;
     teardownPlayer();
-    setCurrentSong(std::nullopt);
-    setDuration(0);
+    setCurrentSong(std::move(pausedSong));
+    setDuration(m_currentSong ? m_currentSong->duration : 0);
     setCurrentTime(0);
     setBufferedTime(0);
     m_pendingRestoreTime.reset();
@@ -1210,13 +1219,15 @@ void PlayerController::stopPlayback()
     m_sourceURL.clear();
     m_sourceQualityHint.reset();
     m_cacheCandidate.reset();
-    setPlaybackState(makeState(PlaybackState::Kind::Idle));
+    setPlaybackState(m_currentSong ? makeState(PlaybackState::Kind::Paused, m_currentSong->id)
+                                   : makeState(PlaybackState::Kind::Idle));
     updateNowPlayingPlaybackState();
     persistState();
 }
 
-void PlayerController::notifyQueueChanged()
+void PlayerController::notifyQueueChanged(bool entriesChanged)
 {
+    if (entriesChanged) ++m_queueEntriesRevision;
     if (onQueueChanged) onQueueChanged();
 }
 

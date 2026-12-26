@@ -845,15 +845,19 @@ void NowPlayingView::renderLyrics()
         layout->setSpacing(2);
         layout->setAlignment(Qt::AlignHCenter);
 
-        row.main = new QLabel(line.text.isEmpty() ? QStringLiteral("♪") : line.text, row.container);
-        row.main->setWordWrap(true);
-        row.main->setAlignment(Qt::AlignCenter);
-        row.main->setMaximumWidth(560);
-        row.main->setStyleSheet(QStringLiteral("color: %1; font-size: 16px;").arg(faintText().name()));
-        layout->addWidget(row.main, 0, Qt::AlignHCenter);
-
-        if (line.words.has_value() && !line.words->isEmpty()) {
-            row.main->setVisible(false);
+        // 没有译文或音译的行无需创建隐藏控件。逐字行也只保留一个主标签。
+        auto addLabel = [&](const QString& text, bool secondary) {
+            auto* label = new QLabel(text, row.container);
+            label->setTextFormat(Qt::PlainText);
+            label->setWordWrap(true);
+            label->setAlignment(Qt::AlignCenter);
+            label->setMaximumWidth(560);
+            label->setStyleSheet(QStringLiteral("color: %1; font-size: %2px;")
+                .arg(faintText().name()).arg(secondary ? 14 : 16));
+            layout->addWidget(label, 0, Qt::AlignHCenter);
+            return label;
+        };
+        if (line.words && !line.words->isEmpty()) {
             row.words = new QLabel(row.container);
             row.words->setTextFormat(Qt::RichText);
             row.words->setWordWrap(true);
@@ -861,27 +865,17 @@ void NowPlayingView::renderLyrics()
             row.words->setMaximumWidth(560);
             row.words->setText(wordRowHtml(*line.words, false, -1));
             layout->addWidget(row.words, 0, Qt::AlignHCenter);
+        } else {
+            row.main = addLabel(line.text.isEmpty() ? QStringLiteral("♪") : line.text, false);
         }
-
-        row.translation = new QLabel(line.translation.value_or(QString()), row.container);
-        row.translation->setWordWrap(true);
-        row.translation->setAlignment(Qt::AlignCenter);
-        row.translation->setMaximumWidth(560);
-        row.translation->setStyleSheet(
-            QStringLiteral("color: %1; font-size: 14px;").arg(faintText().name()));
-        row.translation->setVisible(m_showTranslation && line.translation.has_value()
-            && !line.translation->isEmpty());
-        layout->addWidget(row.translation, 0, Qt::AlignHCenter);
-
-        row.romanization = new QLabel(line.romanization.value_or(QString()), row.container);
-        row.romanization->setWordWrap(true);
-        row.romanization->setAlignment(Qt::AlignCenter);
-        row.romanization->setMaximumWidth(560);
-        row.romanization->setStyleSheet(
-            QStringLiteral("color: %1; font-size: 14px;").arg(faintText().name()));
-        row.romanization->setVisible(m_showRomanization && line.romanization.has_value()
-            && !line.romanization->isEmpty());
-        layout->addWidget(row.romanization, 0, Qt::AlignHCenter);
+        if (line.translation && !line.translation->isEmpty()) {
+            row.translation = addLabel(*line.translation, true);
+            row.translation->setVisible(m_showTranslation);
+        }
+        if (line.romanization && !line.romanization->isEmpty()) {
+            row.romanization = addLabel(*line.romanization, true);
+            row.romanization->setVisible(m_showRomanization);
+        }
 
         m_lyricContainerLayout->addWidget(row.container);
         m_rowIndex.insert(row.container, index);

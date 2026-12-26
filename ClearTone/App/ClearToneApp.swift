@@ -48,8 +48,18 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     /// 是否走了 `terminateLater` 异步退出协议。决定 `applicationWillTerminate`
     /// 是兜底还是重复劳动。
     private var pendingTerminateReply = false
+    private let memoryPressure = DispatchSource.makeMemoryPressureSource(
+        eventMask: [.warning, .critical], queue: .main
+    )
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        memoryPressure.setEventHandler {
+            Task { @MainActor in
+                CoverLoader.shared.releaseMemoryCache()
+                await NeteaseProvider.shared.clearCache()
+            }
+        }
+        memoryPressure.activate()
         MenuBarController.shared.install()
         // 启动辅助进程
         Task { @MainActor in

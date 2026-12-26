@@ -4,6 +4,7 @@
 #include "Playback/PlayQueue.h"
 
 #include <algorithm>
+#include <limits>
 
 using namespace ct;
 
@@ -44,12 +45,44 @@ private slots:
     void testLoopAll();
     void testLoopOne();
     void testShuffleHistory();
+    void previousCrossesShuffleRound()
+    {
+        PlayQueue queue;
+        queue.mode = PlayMode::Shuffle;
+        queue.replace(makeSongs(5));
+        QList<QUuid> played{queue.currentItem()->id};
+        for (int i = 1; i < 5; ++i) played.append(queue.next()->id);
+        const auto next = queue.handleEnded()->id;
+        QVERIFY(next != played.last());
+        QVERIFY(queue.hasPrevious());
+        auto rewind = queue;
+        for (auto it = played.crbegin(); it != played.crend(); ++it)
+            QCOMPARE(rewind.previous()->id, *it);
+        QVERIFY(!rewind.hasPrevious());
+
+        auto edited = queue;
+        QVERIFY(edited.remove(played.last()));
+        QVERIFY(edited.previous()->id != played.last());
+        edited.replace(makeSongs(1));
+        QVERIFY(!edited.hasPrevious());
+
+        QSet<QUuid> secondRound{next};
+        for (int i = 1; i < 5; ++i) secondRound.insert(queue.next()->id);
+        QCOMPARE(secondRound.size(), 5);
+        queue.clear();
+        queue.append(makeSong(QStringLiteral("solo")));
+        queue.next();
+        QVERIFY(!queue.hasPrevious());
+    }
     void testRemoveCurrentItem();
     void testHandleEndedEmptyQueue();
     void testClearQueueStopsNavigation();
     void testMoveKeepsCurrentItem();
     void testMoveOtherItemKeepsCurrentIndexStable();
     void testDuplicateEntries();
+    void restoreKeepsEntryIdentityAndDoesNotInventHistory();
+    void restoreOnlyResumesAtValidPositions();
+    void removeAliasedIDKeepsShuffleHistoryConsistent();
 
     void testAppendKeepsStackAndSetInSync();
     void testPopLastRemovesFromBothStructures();
@@ -208,6 +241,53 @@ void PlayQueueTests::testDuplicateEntries()
 
     queue.remove(queue.items[1].id);
     QCOMPARE(queue.count(), 2);
+}
+
+void PlayQueueTests::restoreKeepsEntryIdentityAndDoesNotInventHistory()
+{
+    PlayQueue queue;
+    queue.mode = PlayMode::Shuffle;
+    queue.replace(makeSongs(3), 2);
+    queue.items[2].addedAt = QDateTime::fromMSecsSinceEpoch(123456789);
+    const auto saved = PersistedQueue::from(queue, 11, 1, false, QualityLevel::ExHigh, 1);
+    auto restored = saved.toPlayQueue();
+    QCOMPARE(restored.currentIndex, 2);
+    QCOMPARE(restored.currentItem()->id, queue.currentItem()->id);
+    QCOMPARE(restored.currentItem()->addedAt, queue.currentItem()->addedAt);
+    QVERIFY(!restored.hasPrevious());
+    QVERIFY(restored.jumpTo(restored.currentItem()->id));
+    QVERIFY(!restored.hasPrevious());
+}
+
+void PlayQueueTests::restoreOnlyResumesAtValidPositions()
+{
+    PlayQueue queue;
+    queue.replace(makeSongs(1));
+    queue.items[0].song.duration = 60;
+    auto saved = PersistedQueue::from(queue, 25, 1, false, QualityLevel::ExHigh, 1);
+    QCOMPARE(saved.restoredPosition(false), 0.0);
+    QCOMPARE(saved.restoredPosition(true), 25.0);
+    for (double time : {-1.0, 60.0, 65.0, std::numeric_limits<double>::infinity(),
+             std::numeric_limits<double>::quiet_NaN()}) {
+        saved.currentTime = time;
+        QCOMPARE(saved.restoredPosition(true), 0.0);
+    }
+    saved.currentTime = 11;
+    saved.currentIndex = 4;
+    QCOMPARE(saved.restoredPosition(true), 0.0);
+    QCOMPARE(saved.toPlayQueue().currentIndex, 0);
+}
+
+void PlayQueueTests::removeAliasedIDKeepsShuffleHistoryConsistent()
+{
+    PlayQueue queue;
+    queue.mode = PlayMode::Shuffle;
+    queue.replace(makeSongs(4), 1);
+    QVERIFY(queue.jumpTo(queue.items[2].id));
+    QVERIFY(queue.hasPrevious());
+    QVERIFY(queue.remove(queue.items[1].id));
+    QVERIFY(!queue.hasPrevious());
+    QCOMPARE(queue.currentItem()->song.id, QStringLiteral("3"));
 }
 
 void PlayQueueTests::testAppendKeepsStackAndSetInSync()

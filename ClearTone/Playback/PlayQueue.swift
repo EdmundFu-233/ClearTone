@@ -115,6 +115,8 @@ public struct PlayQueue: Sendable, Codable {
 
     /// 随机模式历史栈（存储 item id），用于上一首回退
     private var shuffleHistory = ShuffleHistory()
+    // 单独保留上一轮，避免回退历史影响本轮抽签。旧队列文件没有此字段。
+    private var previousRound: ShuffleHistory?
 
     /// 「下一首播放」点名的条目，最近点的排最前。
     ///
@@ -146,7 +148,7 @@ public struct PlayQueue: Sendable, Codable {
         guard !items.isEmpty else { return false }
         switch mode {
         case .loopOne: return true
-        case .shuffle: return !shuffleHistory.isEmpty
+        case .shuffle: return !shuffleHistory.isEmpty || previousRound?.isEmpty == false
         default: return currentIndex > 0
         }
     }
@@ -157,6 +159,7 @@ public struct PlayQueue: Sendable, Codable {
         items = songs.map { QueueItem(song: $0) }
         currentIndex = items.isEmpty ? -1 : max(0, min(index, items.count - 1))
         shuffleHistory.removeAll()
+        previousRound = nil
         playNextIDs = nil
     }
 
@@ -166,6 +169,7 @@ public struct PlayQueue: Sendable, Codable {
     }
 
     public mutating func append(contentsOf songs: [Song]) {
+        guard !songs.isEmpty else { return }
         items.append(contentsOf: songs.map { QueueItem(song: $0) })
         if currentIndex == -1 { currentIndex = 0 }
     }
@@ -186,6 +190,7 @@ public struct PlayQueue: Sendable, Codable {
         guard let idx = items.firstIndex(where: { $0.id == itemID }) else { return false }
         items.remove(at: idx)
         shuffleHistory.removeAll { $0 == itemID }
+        previousRound?.removeAll { $0 == itemID }
         playNextIDs?.removeAll { $0 == itemID }
         if idx < currentIndex {
             currentIndex -= 1
@@ -199,10 +204,14 @@ public struct PlayQueue: Sendable, Codable {
         items.removeAll()
         currentIndex = -1
         shuffleHistory.removeAll()
+        previousRound = nil
         playNextIDs = nil
     }
 
     public mutating func move(fromOffsets: IndexSet, toOffset: Int) {
+        guard let first = fromOffsets.first, let last = fromOffsets.last,
+              items.indices.contains(first), items.indices.contains(last),
+              (0...items.count).contains(toOffset) else { return }
         // 重排前按稳定 ID 记住当前条目，重排后恢复其索引
         var currentID: UUID?
         if currentIndex >= 0, currentIndex < items.count {
@@ -216,7 +225,7 @@ public struct PlayQueue: Sendable, Codable {
 
     public mutating func jumpTo(itemID: UUID) -> Bool {
         guard let idx = items.firstIndex(where: { $0.id == itemID }) else { return false }
-        if mode == .shuffle, let current = currentItem {
+        if mode == .shuffle, currentIndex != idx, let current = currentItem {
             shuffleHistory.append(current.id)
         }
         currentIndex = idx
@@ -267,8 +276,8 @@ public struct PlayQueue: Sendable, Codable {
             if let nextIdx = remaining.randomElement() {
                 currentIndex = nextIdx
             } else {
-                // 全部听过，清空历史重新随机
-                shuffleHistory.removeAll()
+                previousRound = items.count > 1 ? shuffleHistory : nil
+                shuffleHistory = ShuffleHistory()
                 let candidates = items.indices.filter { $0 != currentIndex }
                 if let nextIdx = candidates.randomElement() { currentIndex = nextIdx }
             }
@@ -284,6 +293,10 @@ public struct PlayQueue: Sendable, Codable {
         case .loopOne:
             return currentItem
         case .shuffle:
+            if shuffleHistory.isEmpty, let previousRound {
+                shuffleHistory = previousRound
+                self.previousRound = nil
+            }
             if let lastID = shuffleHistory.popLast(),
                let idx = items.firstIndex(where: { $0.id == lastID }) {
                 currentIndex = idx

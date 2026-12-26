@@ -33,7 +33,7 @@ struct CoverImage<Placeholder: View>: View {
         }
         .task(id: taskKey) {
             let loaded = await CoverLoader.shared.load(url: url, pointSize: size)
-            // 切歌 / 改尺寸时 SwiftUI 会取消旧 task，但 `CoverLoader.load` 不认取消，
+            // 切歌 / 改尺寸与完成回调可能同时发生，
             // 旧请求可能在新请求**之后**才返回。写回前必须确认自己没被取消，
             // 否则上一首（慢 CDN）的封面会覆盖当前（命中缓存、快）的封面。
             guard !Task.isCancelled else { return }
@@ -41,6 +41,17 @@ struct CoverImage<Placeholder: View>: View {
                 loadedURL = url
                 image = loaded
             }
+        }
+        .onAppear {
+            // 离屏时图片已释放。内存缓存仍在就同步取回，避免返回列表时先闪一下占位图。
+            guard loadedURL != url, let cached = CoverLoader.shared.cachedImage(url: url, pointSize: size) else { return }
+            image = cached
+            loadedURL = url
+        }
+        .onDisappear {
+            // Lazy 列表会保留屏幕外行的状态，图片由有容量上限的缓存持有即可。
+            image = nil
+            loadedURL = nil
         }
     }
 
@@ -84,9 +95,13 @@ final class CoverLoader {
 
     private let memory = NSCache<NSString, NSImage>()
     /// 在途请求：同一 URL 并发时复用同一个 Task，避免列表复用时重复下载
-    private var inFlight: [String: Task<NSImage?, Never>] = [:]
+    private let requests = CoverRequestPool<NSImage>()
 
     private let session: URLSession
+
+    func releaseMemoryCache() {
+        memory.removeAllObjects()
+    }
 
     private init() {
         memory.countLimit = 200
@@ -140,6 +155,14 @@ final class CoverLoader {
         return min(1200, (clamped / step).rounded(.up) * step)
     }
 
+    /// 只查内存缓存，不发请求。
+    func cachedImage(url: URL?, pointSize: CGFloat) -> NSImage? {
+        guard let url else { return nil }
+        let quantized = Self.quantizedPointSize(pointSize)
+        let sized = Self.sizedURL(url, pointSize: quantized)
+        return memory.object(forKey: CoverImageDecoder.cacheKey(url: sized, pixels: Int(quantized * 2)) as NSString)
+    }
+
     func load(url: URL?, pointSize: CGFloat) async -> NSImage? {
         guard let url else { return nil }
         let quantized = Self.quantizedPointSize(pointSize)
@@ -148,18 +171,12 @@ final class CoverLoader {
 
         if let cached = memory.object(forKey: key as NSString) { return cached }
 
-        if let existing = inFlight[key] { return await existing.value }
-
-        let task = Task<NSImage?, Never> { [session] in
-            await Self.fetchImage(session: session, from: sized, pointSize: quantized)
+        return await requests.image(for: key) { [session, memory] in
+            guard let image = await Self.fetchImage(session: session, from: sized, pointSize: quantized),
+                  !Task.isCancelled else { return nil }
+            memory.setObject(image, forKey: key as NSString, cost: Self.cacheCost(of: image))
+            return image
         }
-        inFlight[key] = task
-        let result = await task.value
-        inFlight[key] = nil
-        if let result {
-            memory.setObject(result, forKey: key as NSString, cost: Self.cacheCost(of: result))
-        }
-        return result
     }
 
     /// 头像：与封面共用同一条下载链路，但烘成**圆形裁剪**的位图。
@@ -177,19 +194,12 @@ final class CoverLoader {
         let key = "avatar:" + CoverImageDecoder.cacheKey(url: sized, pixels: Int(quantized * 2))
 
         if let cached = memory.object(forKey: key as NSString) { return Self.avatarForDisplay(cached, pointSize: pointSize) }
-        if let existing = inFlight[key] { return await existing.value.map { Self.avatarForDisplay($0, pointSize: pointSize) } }
-
-        let task = Task<NSImage?, Never> { [session] in
-            guard let raw = await Self.fetchImage(
-                session: session, from: sized, pointSize: quantized
-            ) else { return nil }
-            return Self.bakeCircular(raw, pointSize: quantized)
-        }
-        inFlight[key] = task
-        let result = await task.value
-        inFlight[key] = nil
-        if let result {
-            memory.setObject(result, forKey: key as NSString, cost: Self.cacheCost(of: result))
+        let result = await requests.image(for: key) { [session, memory] in
+            guard let raw = await Self.fetchImage(session: session, from: sized, pointSize: quantized),
+                  !Task.isCancelled else { return nil }
+            let image = Self.bakeCircular(raw, pointSize: quantized)
+            memory.setObject(image, forKey: key as NSString, cost: Self.cacheCost(of: image))
+            return image
         }
         return result.map { Self.avatarForDisplay($0, pointSize: pointSize) }
     }
@@ -252,7 +262,7 @@ final class CoverLoader {
         from url: URL,
         pointSize: CGFloat
     ) async -> NSImage? {
-        if let raw = await downloadOnce(session: session, from: url) {
+        if let raw = await downloadOnce(session: session, from: url), !Task.isCancelled {
             return await decode(raw, pointSize: pointSize)
         }
         guard !Task.isCancelled else { return nil }
@@ -284,7 +294,7 @@ final class CoverLoader {
             if Task.isCancelled { return nil }
             components?.host = "\(candidateHost).music.126.net"
             guard let candidate = components?.url else { continue }
-            if let raw = await downloadOnce(session: session, from: candidate) {
+            if let raw = await downloadOnce(session: session, from: candidate), !Task.isCancelled {
                 return await decode(raw, pointSize: pointSize)
             }
         }

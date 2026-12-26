@@ -22,6 +22,7 @@ ClearTone.xcodeproj/
 # 「invalid redeclaration of 'SessionExpiryGuard'」与一堆
 # 「'ArtistProfile' is ambiguous for type lookup」）。
 ClearTone* [0-9].xcodeproj/
+/ClearTone [0-9][0-9]*.xcodeproj/
 * [0-9].swift
 * [0-9].js
 * [0-9].plist

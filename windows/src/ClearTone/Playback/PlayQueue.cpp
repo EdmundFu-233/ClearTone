@@ -9,6 +9,7 @@
 
 #include <cmath>
 #include <limits>
+#include <utility>
 
 namespace ct {
 
@@ -134,7 +135,7 @@ bool PlayQueue::hasPrevious() const
     case PlayMode::LoopOne:
         return true;
     case PlayMode::Shuffle:
-        return !m_shuffleHistory.isEmpty();
+        return !m_shuffleHistory.isEmpty() || !m_previousRound.isEmpty();
     case PlayMode::LoopAll:
     case PlayMode::Sequential:
         return currentIndex > 0;
@@ -153,6 +154,7 @@ void PlayQueue::replace(const QList<Song>& songs, int startAt)
     }
     currentIndex = items.isEmpty() ? -1 : qBound(0, startAt, items.size() - 1);
     m_shuffleHistory.removeAll();
+    m_previousRound.removeAll();
     m_playNextIDs.clear();
 }
 
@@ -187,7 +189,8 @@ void PlayQueue::insertNext(const Song& song)
     }
 }
 
-bool PlayQueue::remove(const QUuid& itemID)
+// 调用方可直接传 items[i].id，删除该项后仍需用原 ID 清理历史。
+bool PlayQueue::remove(QUuid itemID)
 {
     int index = -1;
     for (int i = 0; i < items.size(); ++i) {
@@ -199,6 +202,7 @@ bool PlayQueue::remove(const QUuid& itemID)
     if (index < 0) return false;
     items.removeAt(index);
     m_shuffleHistory.removeAllWhere([&](const QUuid& id) { return id == itemID; });
+    m_previousRound.removeAllWhere([&](const QUuid& id) { return id == itemID; });
     m_playNextIDs.removeAll(itemID);
     if (index < currentIndex) {
         currentIndex -= 1;
@@ -213,6 +217,7 @@ void PlayQueue::clear()
     items.clear();
     currentIndex = -1;
     m_shuffleHistory.removeAll();
+    m_previousRound.removeAll();
     m_playNextIDs.clear();
 }
 
@@ -247,7 +252,7 @@ bool PlayQueue::jumpTo(const QUuid& itemID)
         }
     }
     if (index < 0) return false;
-    if (mode == PlayMode::Shuffle && currentItem()) {
+    if (mode == PlayMode::Shuffle && currentIndex != index && currentItem()) {
         m_shuffleHistory.append(currentItem()->id);
     }
     currentIndex = index;
@@ -303,7 +308,9 @@ QueueItem* PlayQueue::next()
         if (!remaining.isEmpty()) {
             currentIndex = remaining[QRandomGenerator::global()->bounded(remaining.size())];
         } else {
-            m_shuffleHistory.removeAll();
+            m_previousRound.removeAll();
+            if (items.size() > 1) std::swap(m_previousRound, m_shuffleHistory);
+            else m_shuffleHistory.removeAll();
             QList<int> candidates;
             for (int index = 0; index < items.size(); ++index) {
                 if (index != currentIndex) candidates.append(index);
@@ -326,6 +333,7 @@ QueueItem* PlayQueue::previous()
     case PlayMode::LoopOne:
         return currentItem();
     case PlayMode::Shuffle:
+        if (m_shuffleHistory.isEmpty()) std::swap(m_previousRound, m_shuffleHistory);
         if (const auto lastID = m_shuffleHistory.popLast()) {
             for (int i = 0; i < items.size(); ++i) {
                 if (items[i].id == *lastID) {
@@ -383,17 +391,18 @@ PlayQueue PersistedQueue::toPlayQueue() const
 {
     PlayQueue queue;
     queue.mode = mode;
-    QList<Song> songs;
-    songs.reserve(items.size());
-    for (const QueueItem& item : items) songs.append(item.song);
-    queue.replace(songs, 0);
-    for (int i = 0; i < items.size() && i < queue.items.size(); ++i) {
-        queue.items[i].id = items[i].id;
-    }
-    if (currentIndex >= 0 && currentIndex < queue.items.size()) {
-        queue.jumpTo(queue.items[currentIndex].id);
-    }
+    // 直接恢复条目，保留 addedAt，也避免 jumpTo 把首曲误记为随机播放历史。
+    queue.items = items;
+    if (!items.isEmpty()) queue.currentIndex = currentIndex >= 0 && currentIndex < items.size() ? currentIndex : 0;
     return queue;
+}
+
+double PersistedQueue::restoredPosition(bool restorePosition) const
+{
+    if (!restorePosition || currentIndex < 0 || currentIndex >= items.size()
+        || !std::isfinite(currentTime) || currentTime < 0) return 0;
+    const double duration = items.at(currentIndex).song.duration;
+    return duration > 0 && currentTime >= duration ? 0 : currentTime;
 }
 
 QJsonObject toJson(const PersistedQueue& queue)

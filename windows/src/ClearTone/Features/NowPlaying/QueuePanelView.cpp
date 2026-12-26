@@ -15,6 +15,7 @@
 #include <QHBoxLayout>
 #include <QHideEvent>
 #include <QLabel>
+#include <QLineEdit>
 #include <QKeyEvent>
 #include <QListWidget>
 #include <QMenu>
@@ -27,6 +28,7 @@
 #include <QScrollBar>
 
 #include <algorithm>
+#include <limits>
 #include <QStyledItemDelegate>
 #include <QVBoxLayout>
 
@@ -70,7 +72,7 @@ public:
 protected:
     void keyPressEvent(QKeyEvent* event) override
     {
-        if (event->key() == Qt::Key_Delete && event->modifiers() == Qt::NoModifier && currentItem()) {
+        if (event->key() == Qt::Key_Delete && event->modifiers() == Qt::NoModifier && currentItem() && !currentItem()->isHidden()) {
             event->accept();
             if (!event->isAutoRepeat())
                 PlayerController::shared().removeFromQueue(currentItem()->data(Qt::UserRole).toUuid());
@@ -179,7 +181,8 @@ public:
         }
 
         const QFontMetrics metrics(option.font);
-        const QString durationText = CTFormatting::time(item.song.duration);
+        const QString durationText = item.song.duration > 0 && item.song.duration < std::numeric_limits<int>::max()
+            ? CTFormatting::time(item.song.duration) : QStringLiteral("–:––");
         const int durationWidth = qMax(38, metrics.horizontalAdvance(durationText) + 4);
         const QRect durationRect(removeRect.left() - spacing - durationWidth, rowRect.top(),
             durationWidth, rowRect.height());
@@ -191,7 +194,10 @@ public:
             QFont titleFont = option.font;
             titleFont.setWeight(isCurrent ? QFont::DemiBold : QFont::Normal);
             const QFontMetrics titleMetrics(titleFont);
-            const int totalHeight = titleMetrics.height() + 2 + metrics.height();
+            QString subtitle = item.song.artistNames().trimmed();
+            if (!item.song.isPlayable) subtitle = item.song.unavailableReason.value_or(QStringLiteral("不可播放"));
+            else if (subtitle.isEmpty() && item.song.album) subtitle = item.song.album->name;
+            const int totalHeight = titleMetrics.height() + (subtitle.isEmpty() ? 0 : 2 + metrics.height());
             const int textTop = rowRect.top() + (rowRect.height() - totalHeight) / 2;
 
             ui::drawSmoothText(painter, QRect(left, textTop, textWidth, titleMetrics.height()),
@@ -201,7 +207,7 @@ public:
 
             ui::drawSmoothText(painter,
                 QRect(left, textTop + titleMetrics.height() + 2, textWidth, metrics.height()),
-                metrics.elidedText(item.song.artistNames(), Qt::ElideRight, textWidth), option.font,
+                metrics.elidedText(subtitle, Qt::ElideRight, textWidth), option.font,
                 ui::rowTextColor(option, CTColors::textSecondary()), Qt::AlignLeft | Qt::AlignVCenter);
         }
 
@@ -247,6 +253,7 @@ QueuePanelView::QueuePanelView(QWidget* parent)
     heading->setSpacing(2);
     heading->addWidget(ui::titleLabel(L10n::Common::Queue, 16, true));
     m_countText = ui::secondaryLabel(QString());
+    m_countText->setObjectName(QStringLiteral("ctQueueCount"));
     heading->addWidget(m_countText);
     headerLayout->addLayout(heading);
     headerLayout->addStretch(1);
@@ -261,6 +268,27 @@ QueuePanelView::QueuePanelView(QWidget* parent)
     headerLayout->addWidget(close);
     setFocusProxy(close);
     root->addWidget(header);
+
+    auto* searchLayout = new QHBoxLayout;
+    searchLayout->setSpacing(CTSpacing::Sm);
+    searchLayout->setContentsMargins(CTSpacing::Lg, 0, CTSpacing::Lg, CTSpacing::Sm);
+    m_search = new QLineEdit(this);
+    m_search->setObjectName(QStringLiteral("ctQueueSearch"));
+    m_search->setAccessibleName(QStringLiteral("搜索播放队列"));
+    m_search->setPlaceholderText(QStringLiteral("歌曲、歌手或专辑"));
+    m_search->setClearButtonEnabled(true);
+    searchLayout->addWidget(m_search, 1);
+    m_locate = ui::ghostButton(QStringLiteral("定位当前"));
+    m_locate->setObjectName(QStringLiteral("ctQueueLocate"));
+    m_locate->setToolTip(QStringLiteral("清除筛选并定位当前曲目"));
+    m_locate->setAccessibleName(QStringLiteral("定位当前曲目"));
+    searchLayout->addWidget(m_locate);
+    connect(m_locate, &QPushButton::clicked, this, [this] {
+        locateCurrent();
+        m_list->setFocus();
+    });
+    root->addLayout(searchLayout);
+    connect(m_search, &QLineEdit::textChanged, this, &QueuePanelView::filterRows);
 
     auto* body = new QWidget(this);
     auto* bodyLayout = new QVBoxLayout(body);
@@ -294,7 +322,7 @@ QueuePanelView::QueuePanelView(QWidget* parent)
     root->addWidget(body, 1);
 
     m_queueObserver = PlayerController::shared().onQueueChanged.subscribe(
-        [this] { scheduleRefresh(true); });
+        [this] { scheduleRefresh(m_entriesRevision != PlayerController::shared().queueEntriesRevision()); });
     m_songObserver = PlayerController::shared().onSongChanged.subscribe(
         [this] { scheduleRefresh(false); });
 }
@@ -314,6 +342,23 @@ void QueuePanelView::showEvent(QShowEvent* event)
     } else {
         refreshRowStates();
     }
+    locateCurrent();
+}
+
+void QueuePanelView::locateCurrent()
+{
+    m_search->clear();
+    const auto& queue = PlayerController::shared().queue();
+    if (!queue.currentItem()) return;
+    auto* row = m_list->item(queue.currentIndex);
+    if (!row || row->data(Qt::UserRole).toUuid() != queue.currentItem()->id) {
+        // The queue notification can still be pending on the event loop.
+        refresh();
+        row = m_list->item(queue.currentIndex);
+    }
+    if (!row) return;
+    m_list->setCurrentItem(row);
+    m_list->scrollToItem(row, QAbstractItemView::PositionAtCenter);
 }
 
 void QueuePanelView::hideEvent(QHideEvent* event)
@@ -418,8 +463,9 @@ void QueuePanelView::confirmClear()
     auto* clear = box->addButton(QStringLiteral("清空队列"), QMessageBox::DestructiveRole);
     box->setDefaultButton(cancel);
     box->setEscapeButton(cancel);
-    connect(box, &QMessageBox::finished, this, [this, box, clear] {
-        if (box->clickedButton() == clear && !PlayerController::shared().queue().items.isEmpty()) {
+    const auto snapshot = player.queue().items;
+    connect(box, &QMessageBox::finished, this, [this, box, clear, snapshot] {
+        if (box->clickedButton() == clear && PlayerController::shared().queue().items == snapshot) {
             PlayerController::shared().clearQueue();
         }
         QMetaObject::invokeMethod(this, [this] {
@@ -435,13 +481,13 @@ void QueuePanelView::confirmClear()
 void QueuePanelView::refresh()
 {
     m_dirtyWhileHidden = false;
+    m_entriesRevision = PlayerController::shared().queueEntriesRevision();
     const auto& queue = PlayerController::shared().queue();
     const auto& items = queue.items;
-    m_countText->setText(QStringLiteral("%1 首").arg(items.size()));
-    m_clear->setEnabled(!items.isEmpty());
-    m_emptyText->setVisible(items.isEmpty());
+    if (items.isEmpty()) m_search->clear();
+    m_search->setVisible(!items.isEmpty());
+    m_locate->setVisible(!items.isEmpty());
     const bool hadFocus = m_list->hasFocus();
-    m_list->setVisible(!items.isEmpty());
 
     const int previousRow = m_list->currentRow();
     const int previousScroll = m_list->verticalScrollBar()->value();
@@ -462,35 +508,86 @@ void QueuePanelView::refresh()
     else if (playing) m_list->setCurrentItem(playing);
     if (hadFocus && items.isEmpty()) setFocus();
     if (previousRow >= 0) m_list->verticalScrollBar()->setValue(previousScroll);
-    refreshRowStates();
+    m_playingRow = queue.currentIndex;
+    for (int i = 0; i < m_list->count(); ++i) updateRowState(i);
+    filterRows();
+}
+
+void QueuePanelView::filterRows()
+{
+    // Keep delegate indexes aligned with the queue, including duplicate tracks.
+    const auto& items = PlayerController::shared().queue().items;
+    if (items.size() != m_list->count()) return;
+    const auto words = m_search->text().simplified().split(u' ', Qt::SkipEmptyParts);
+    int matches = 0;
+    for (int i = 0; i < m_list->count(); ++i) {
+        const auto& song = items.at(i).song;
+        const bool match = std::all_of(words.begin(), words.end(), [&](const QString& word) {
+            if (song.title.contains(word, Qt::CaseInsensitive)
+                || (song.album && song.album->name.contains(word, Qt::CaseInsensitive))) return true;
+            for (const auto& artist : song.artists) {
+                if (artist.name.contains(word, Qt::CaseInsensitive)) return true;
+                for (const auto& alias : artist.alias)
+                    if (alias.contains(word, Qt::CaseInsensitive)) return true;
+            }
+            return false;
+        });
+        m_list->setRowHidden(i, !match);
+        if (match) ++matches;
+    }
+    if (m_list->currentItem() && m_list->currentItem()->isHidden()) m_list->setCurrentRow(-1);
+    if (words.isEmpty()) updatePosition();
+    else m_countText->setText(QStringLiteral("匹配 %1 / %2 首").arg(matches).arg(items.size()));
+    m_clear->setEnabled(!items.isEmpty() && words.isEmpty());
+    m_emptyText->setText(items.isEmpty() ? QStringLiteral("队列为空") : QStringLiteral("没有匹配的歌曲"));
+    m_emptyText->setVisible(matches == 0);
+    m_list->setVisible(matches > 0);
+}
+
+void QueuePanelView::updatePosition()
+{
+    const auto& queue = PlayerController::shared().queue();
+    m_countText->setText(queue.currentItem()
+        ? QStringLiteral("当前 %1 / %2 首").arg(queue.currentIndex + 1).arg(queue.count())
+        : QStringLiteral("%1 首").arg(queue.count()));
 }
 
 void QueuePanelView::refreshRowStates()
 {
-    const auto& queue = PlayerController::shared().queue();
-    if (m_list->count() != queue.items.size()) {
+    const auto& player = PlayerController::shared();
+    const auto& queue = player.queue();
+    if (m_entriesRevision != player.queueEntriesRevision() || m_list->count() != queue.count()) {
         refresh();
         return;
     }
-    for (int i = 0; i < m_list->count(); ++i) {
-        auto* row = m_list->item(i);
-        const auto& item = queue.items.at(i);
-        QStringList status;
-        if (queue.currentItem() && item.id == queue.currentItem()->id) status << QStringLiteral("当前曲目");
-        if (!item.song.isPlayable) status << item.song.unavailableReason.value_or(QStringLiteral("不可播放"));
-        const QString description = status.join(QStringLiteral("，"));
-        const QString name = description.isEmpty() ? row->text() : row->text() + QStringLiteral(" · ") + description;
-        row->setData(Qt::AccessibleTextRole, name);
-        row->setData(Qt::AccessibleDescriptionRole, description);
-        row->setToolTip(name);
-    }
-    m_list->viewport()->update();
+    // 切歌和模式变化不会改变队列条目。保留滚动位置、筛选和键盘焦点。
+    if (m_playingRow == queue.currentIndex) return;
+    const int old = m_playingRow;
+    m_playingRow = queue.currentIndex;
+    if (m_search->text().trimmed().isEmpty()) updatePosition();
+    updateRowState(old);
+    updateRowState(m_playingRow);
+}
+
+void QueuePanelView::updateRowState(int index)
+{
+    auto* row = m_list->item(index);
+    if (!row) return;
+    const auto& item = PlayerController::shared().queue().items.at(index);
+    QStringList status;
+    if (index == m_playingRow) status << QStringLiteral("当前曲目");
+    if (!item.song.isPlayable) status << item.song.unavailableReason.value_or(QStringLiteral("不可播放"));
+    const QString description = status.join(QStringLiteral("，"));
+    const QString name = description.isEmpty() ? row->text() : row->text() + QStringLiteral(" · ") + description;
+    row->setData(Qt::AccessibleTextRole, name);
+    row->setData(Qt::AccessibleDescriptionRole, description);
+    row->setToolTip(name);
 }
 
 void QueuePanelView::activateRow(int row)
 {
     const auto* item = m_list->item(row);
-    if (!item) return;
+    if (!item || item->isHidden()) return;
     const auto& items = PlayerController::shared().queue().items;
     const auto id = item->data(Qt::UserRole).toUuid();
     const auto match = std::find_if(items.begin(), items.end(), [id](const QueueItem& entry) { return entry.id == id; });
@@ -510,8 +607,8 @@ void QueuePanelView::showContextMenu(const QPoint& position)
     menu.addAction(QStringLiteral("立即播放"), [id] {
         PlayerController::shared().jumpTo(id);
     })->setEnabled(entry->song.isPlayable);
-    menu.addAction(QStringLiteral("上移"), [this, id] { moveItem(id, -1); })->setEnabled(entry != items.begin());
-    menu.addAction(QStringLiteral("下移"), [this, id] { moveItem(id, 1); })->setEnabled(entry + 1 != items.end());
+    menu.addAction(QStringLiteral("上移"), [this, id] { moveItem(id, -1); })->setEnabled(m_search->text().trimmed().isEmpty() && entry != items.begin());
+    menu.addAction(QStringLiteral("下移"), [this, id] { moveItem(id, 1); })->setEnabled(m_search->text().trimmed().isEmpty() && entry + 1 != items.end());
     menu.addAction(QStringLiteral("从队列移除"), [id] { PlayerController::shared().removeFromQueue(id); });
     menu.exec(m_list->viewport()->mapToGlobal(position));
 }

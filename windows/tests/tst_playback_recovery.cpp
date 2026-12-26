@@ -211,6 +211,10 @@ private slots:
     void downloadedM4AIsRetainedForOfflinePlayback();
     void finishedQueueCanGoBackSeekAndReplay();
     void seekUpdatesRetryPosition();
+    void seekDuringLoadSurvivesPauseAndResume();
+    void removingPausedItemStaysSilentUntilResume();
+    void removingPlayingItemAdvancesOnlyOnce();
+    void finishedItemQualityOverrideDoesNotReload();
     void realMediaCodec_data();
     void realMediaCodec();
 };
@@ -249,6 +253,86 @@ void PlaybackRecoveryTests::seekUpdatesRetryPosition()
     h.player.commitSeek(60);
     h.player.raiseErrorForTesting();
     QCOMPARE(h.player.currentTime(), 60.0);
+}
+
+void PlaybackRecoveryTests::seekDuringLoadSurvivesPauseAndResume()
+{
+    Harness h;
+    TestGate gate;
+    const auto release = qScopeGuard([&] { gate.open(); });
+    h.provider.holdFirst = &gate;
+    h.provider.firstURL = QUrl(QStringLiteral("https://example.invalid/deferred"));
+    h.player.playSongs({song(QStringLiteral("deferred"))});
+    QTRY_COMPARE(h.provider.requests.size(), 1);
+    h.player.commitSeek(20);
+    h.player.pause();
+    h.player.commitSeek(37);
+    gate.open();
+    QTRY_VERIFY(!h.player.isLoadInFlight());
+    QCOMPARE(h.engine->starts, 0);
+    h.player.resume();
+    QTRY_COMPARE(h.engine->starts, 1);
+    QCOMPARE(h.engine->sources.back(), h.provider.firstURL);
+    QCOMPARE(h.engine->lastSeek, 37.0);
+    QCOMPARE(h.provider.requests.size(), 1);
+    h.player.commitSeek(-7);
+    QCOMPARE(h.engine->lastSeek, 0.0);
+    h.player.commitSeek(150);
+    QCOMPARE(h.player.currentTime(), 90.0);
+    QCOMPARE(h.engine->lastSeek, 90.0);
+}
+
+void PlaybackRecoveryTests::removingPausedItemStaysSilentUntilResume()
+{
+    Harness h;
+    h.player.playSongs({song(QStringLiteral("paused")), song(QStringLiteral("up-next"))});
+    QTRY_COMPARE(h.engine->starts, 1);
+    auto staleEnd = h.engine->callbacks.onEndReached;
+    h.player.raiseTimeChangedForTesting(32);
+    h.player.pause();
+    h.player.removeFromQueue(h.player.queue().currentItem()->id);
+    staleEnd();
+    QCOMPARE(h.player.currentSong()->id, QStringLiteral("up-next"));
+    QCOMPARE(h.player.playbackState().kind, PlaybackState::Kind::Paused);
+    QCOMPARE(h.player.currentTime(), 0.0);
+    QVERIFY(!h.player.isLoadInFlight());
+    QCOMPARE(h.provider.requests.size(), 1);
+    QCOMPARE(h.player.recentlyPlayed().first().id, QStringLiteral("paused"));
+    h.player.resume();
+    QTRY_COMPARE(h.engine->starts, 2);
+    QCOMPARE(h.player.recentlyPlayed().first().id, QStringLiteral("up-next"));
+}
+
+void PlaybackRecoveryTests::removingPlayingItemAdvancesOnlyOnce()
+{
+    Harness h;
+    h.player.playSongs({song(QStringLiteral("first")), song(QStringLiteral("second"))});
+    QTRY_COMPARE(h.engine->starts, 1);
+    auto staleEnd = h.engine->callbacks.onEndReached;
+    h.player.removeFromQueue(h.player.queue().currentItem()->id);
+    QTRY_COMPARE(h.engine->starts, 2);
+    staleEnd();
+    QCOMPARE(h.player.currentSong()->id, QStringLiteral("second"));
+    QVERIFY(h.player.playbackState().isPlaying());
+    h.player.removeFromQueue(h.player.queue().currentItem()->id);
+    QVERIFY(!h.player.currentSong());
+    QCOMPARE(h.player.playbackState().kind, PlaybackState::Kind::Idle);
+}
+
+void PlaybackRecoveryTests::finishedItemQualityOverrideDoesNotReload()
+{
+    Harness h;
+    const auto id = QStringLiteral("finished");
+    h.player.playSongs({song(id)});
+    QTRY_COMPARE(h.engine->starts, 1);
+    h.player.raiseEndReachedForTesting();
+    h.player.setQualityOverride(QualityLevel::Lossless, id);
+    QCOMPARE(h.player.playbackState().kind, PlaybackState::Kind::Idle);
+    QCOMPARE(h.provider.requests.size(), 1);
+    h.player.setQualityOverride(std::nullopt, id);
+    h.player.resume();
+    QTRY_COMPARE(h.engine->starts, 2);
+    QCOMPARE(h.player.currentTime(), 0.0);
 }
 
 void PlaybackRecoveryTests::timeoutRetriesAndKeepsQueue()

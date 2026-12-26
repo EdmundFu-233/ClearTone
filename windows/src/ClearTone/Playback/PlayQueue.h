@@ -92,7 +92,7 @@ public:
     void append(const Song& song);
     void appendRange(const QList<Song>& songs);
     void insertNext(const Song& song);
-    bool remove(const QUuid& itemID);
+    bool remove(QUuid itemID);
     void clear();
     void move(int fromIndex, int toIndex);
     bool jumpTo(const QUuid& itemID);
@@ -106,6 +106,8 @@ private:
     std::optional<int> takePlayNextIndex();
 
     ShuffleHistory m_shuffleHistory;
+    // Back navigation spans the previous round, drawing candidates only uses the current round.
+    ShuffleHistory m_previousRound;
     /// 「下一首播放」点名的条目，最近点的排最前。随机模式抽签前优先取它。
     QList<QUuid> m_playNextIDs;
 };
@@ -123,6 +125,7 @@ struct PersistedQueue {
     static PersistedQueue from(const PlayQueue& queue, double currentTime, float volume, bool isMuted,
         QualityLevel requestedQuality, float playbackRate);
     PlayQueue toPlayQueue() const;
+    double restoredPosition(bool restorePosition) const;
 };
 
 QJsonObject toJson(const PersistedQueue& queue);

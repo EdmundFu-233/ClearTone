@@ -27,11 +27,21 @@ struct PlaybackTimeObserver<Content: View>: View {
     let player: PlayerController
     @ViewBuilder var content: (TimeInterval) -> Content
 
+    @Environment(\.scenePhase) private var scenePhase
     @State private var time: TimeInterval = 0
+    /// 只认「切到后台」这个变化，不直接读 `scenePhase` 的当前值：迷你播放器装在裸
+    /// `NSHostingView` 里，那里的 `scenePhase` 恒为 `.background`，直接读会让进度永远冻结。
+    @State private var pausedInBackground = false
 
     var body: some View {
         content(time)
-            .onReceive(player.timePublisher) { time = $0 }
+            .onReceive(player.timePublisher) { value in
+                if !pausedInBackground { time = value }
+            }
+            .onChange(of: scenePhase) { _, phase in
+                pausedInBackground = phase == .background
+                if !pausedInBackground { time = player.currentTime }
+            }
             .onAppear { time = player.currentTime }
             // 切歌时 duration/playbackState 会变，借这个已发布的状态补一次同步
             .onChange(of: player.currentSong?.id) { _, _ in

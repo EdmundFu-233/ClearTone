@@ -7,6 +7,7 @@ private final class ChunkedFixtureState: @unchecked Sendable {
         var chunkSize = 1024
         var delay: TimeInterval = 0
         var declaredLength: Int?
+        var statusCode = 200
     }
     let lock = NSLock()
     var configuration = Configuration()
@@ -48,7 +49,7 @@ private final class ChunkedFixtureProtocol: URLProtocol, @unchecked Sendable {
         if let declaredLength = configuration.declaredLength {
             headers["Content-Length"] = String(declaredLength)
         }
-        let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: headers)!
+        let response = HTTPURLResponse(url: request.url!, statusCode: configuration.statusCode, httpVersion: nil, headerFields: headers)!
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
 
         DispatchQueue.global().async { [self] in
@@ -131,6 +132,26 @@ final class BoundedDownloadTests: XCTestCase {
         XCTAssertEqual(data, Data(repeating: 7, count: 300))
     }
 
+    func testErrorStatusDoesNotReturnResponseBody() async {
+        ChunkedFixtureProtocol.configure(.init(statusCode: 404))
+        do {
+            _ = try await BoundedDownload.data(session: session(), from: url, limit: 8192)
+            XCTFail("HTTP 错误页不能当成图片")
+        } catch {
+            XCTAssertEqual(error as? BoundedDownloadError, .invalidResponse)
+        }
+    }
+
+    func testOversizedSingleChunkRejectedBeforeAppending() async {
+        ChunkedFixtureProtocol.configure(.init(chunkCount: 1, chunkSize: 256 * 1024))
+        do {
+            _ = try await BoundedDownload.data(session: session(), from: url, limit: 1024)
+            XCTFail("单个数据块也必须检查大小")
+        } catch {
+            XCTAssertEqual(error as? BoundedDownloadError, .tooLarge(limit: 1024, receivedBytes: 1025))
+        }
+    }
+
     func testCancellationStopsStreaming() async throws {
         ChunkedFixtureProtocol.configure(.init(chunkCount: 1000, chunkSize: 1024, delay: 0.01, declaredLength: nil))
         let session = session()
@@ -141,7 +162,12 @@ final class BoundedDownloadTests: XCTestCase {
         let started = await waitUntil { ChunkedFixtureProtocol.sentBytes > 0 }
         XCTAssertTrue(started)
         task.cancel()
-        _ = await task.result
+        do {
+            _ = try await task.value
+            XCTFail("已取消的下载不能返回部分内容")
+        } catch {
+            XCTAssertTrue(error is CancellationError)
+        }
         let stopped = await waitUntil { ChunkedFixtureProtocol.stopped }
         XCTAssertTrue(stopped, "快速滚动取消必须传播到底层下载")
     }

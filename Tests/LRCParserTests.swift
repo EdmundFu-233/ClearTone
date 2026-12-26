@@ -2,6 +2,29 @@ import XCTest
 
 final class LRCParserTests: XCTestCase {
 
+    func testHighlightChangesOnlyAtLineOrWordBoundaries() {
+        let lines = [
+            LyricLine(time: 1, text: "one"),
+            LyricLine(time: 5, text: "two", words: [
+                LyricWord(time: 5.25, duration: 0.1, text: "t"),
+                LyricWord(time: 6, duration: 0.1, text: "wo")
+            ])
+        ]
+        func changed(_ from: Double, _ to: Double, offset: Double = 0) -> Bool {
+            LRCParser.highlightChanged(in: lines, from: from, to: to, offset: offset)
+        }
+        XCTAssertFalse(changed(0, 0.5))
+        XCTAssertTrue(changed(0.5, 1))
+        XCTAssertFalse(changed(1, 4.99))
+        XCTAssertTrue(changed(1, 5))
+        XCTAssertTrue(changed(5, 5.25))
+        XCTAssertFalse(changed(5.25, 5.8))
+        XCTAssertTrue(changed(6, 5.9))
+        XCTAssertTrue(changed(5, 5.5, offset: 0.5))
+        XCTAssertFalse(changed(6, 6.5))
+        XCTAssertTrue(changed(6, 0))
+    }
+
     func testBasicLRC() {
         let lrc = """
         [00:01.00]第一行

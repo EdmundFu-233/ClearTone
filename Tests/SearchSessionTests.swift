@@ -101,6 +101,83 @@ final class SearchSessionTests: XCTestCase {
         XCTAssertTrue(ok, message)
     }
 
+    func testReturnKeepsDraftAndPreviousPagesWithoutSubmitting() async {
+        let (session, provider) = makeSession()
+        session.editDraft("  已提交  ")
+        session.submit(type: .album)
+        await assertEventually({ session.result != nil })
+        session.loadMore()
+        await assertEventually({ session.result?.albums.count == 2 })
+        session.editDraft("未提交")
+        session.cancelInFlight()
+        session.resumeInterruptedSearch(type: .album)
+        XCTAssertTrue(session.hasUnsubmittedDraft)
+        XCTAssertEqual(session.keyword, "未提交")
+        XCTAssertFalse(session.isLoading)
+        session.returnToLastSearch()
+        XCTAssertFalse(session.hasUnsubmittedDraft)
+        XCTAssertEqual(session.result?.albums.count, 2)
+        let calls = await provider.calls
+        XCTAssertEqual(calls.count, 2)
+    }
+
+    func testReturnOnlyRestartsInterruptedSubmissionOnce() async {
+        let (session, provider) = makeSession()
+        let gate = ManualGate()
+        await provider.setGate(gate, forQuery: "A")
+        session.editDraft("A")
+        session.submit(type: .song)
+        await assertEventually({ await provider.calls.count == 1 })
+        session.cancelInFlight()
+        session.resumeInterruptedSearch(type: .song)
+        session.resumeInterruptedSearch(type: .song)
+        gate.open()
+        await assertEventually({ session.result?.songs.count == 1 })
+        let calls = await provider.calls
+        XCTAssertEqual(calls.map(\.query), ["A", "A"])
+    }
+
+    func testReturnAfterEditingDuringInterruptedRequestReopensOnlyOriginalQuery() async {
+        let (session, provider) = makeSession()
+        let gate = ManualGate()
+        await provider.setGate(gate, forQuery: "A")
+        session.editDraft("A")
+        session.submit(type: .album)
+        await assertEventually({ await provider.calls.count == 1 })
+        session.editDraft("B")
+        session.cancelInFlight()
+        session.resumeInterruptedSearch(type: .album)
+        XCTAssertEqual(session.keyword, "B")
+        XCTAssertFalse(session.isLoading)
+        XCTAssertEqual(session.lastSubmittedQuery, "A")
+        session.returnToLastSearch()
+        gate.open()
+        await assertEventually({ session.result?.albums.first?.id == "A-p1" })
+        let calls = await provider.calls
+        XCTAssertEqual(calls.map(\.query), ["A", "A"])
+        XCTAssertEqual(session.keyword, "A")
+    }
+
+    func testClearingByKeyboardDiscardsResultsAndPendingResume() async {
+        let (session, _) = makeSession()
+        session.editDraft("A")
+        session.submit(type: .song)
+        await assertEventually({ session.result != nil })
+        session.editDraft("  \n ")
+        XCTAssertNil(session.result)
+        XCTAssertNil(session.activeQuery)
+        XCTAssertEqual(session.draftQuery, "")
+        session.editDraft("B")
+        session.submit(type: .album)
+        session.cancelInFlight()
+        session.editDraft("")
+        session.editDraft("B")
+        session.resumeInterruptedSearch(type: .album)
+        XCTAssertTrue(session.hasUnsubmittedDraft)
+        XCTAssertFalse(session.isLoading)
+        XCTAssertNil(session.activeQuery)
+    }
+
     // MARK: #4 分页只认已提交查询
 
     /// 核心回归：搜完 A 把输入框改成 B 但不按回车，翻页必须是 A 的第 2 页

@@ -21,7 +21,7 @@ struct MenuBarPlayerView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
-            if let song = player.currentSong {
+            if let song = player.currentSong ?? player.queue.currentItem?.song {
                 Text(song.title)
                     .font(.headline)
                     .lineLimit(1)
@@ -49,7 +49,7 @@ struct MenuBarPlayerView: View {
             Button(player.playbackState.isPlayIntentActive ? "暂停" : "播放") {
                 player.togglePlayPause()
             }
-            .disabled(player.currentSong == nil)
+            .disabled(!player.canPlayOrResume)
 
             Button("下一首") { player.next() }
                 .disabled(!player.queue.hasNext)

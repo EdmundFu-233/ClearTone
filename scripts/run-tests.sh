@@ -24,10 +24,17 @@ if [ ! -d build/Debug/ClearToneTests.xctest ]; then
   exit 1
 fi
 
-# 测试 bundle 若位于带扩展属性的目录（iCloud 同步的桌面等），
-# 签名阶段会报 "resource fork ... not allowed"，先清掉再 ad-hoc 签一次
-xattr -cr build/Debug/ClearToneTests.xctest
-codesign --force --sign - build/Debug/ClearToneTests.xctest 2>/dev/null
+# 同步桌面可能在清理属性后立刻写回 FinderInfo。在独立临时目录签名和运行同一副本，
+# 保留原始构建产物，也避免多个测试进程同时改写一份签名。
+TEST_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/cleartone-tests-XXXXXX")"
+cleanup() { rm -rf "$TEST_ROOT"; }
+trap cleanup EXIT
+TEST_BUNDLE="$TEST_ROOT/ClearToneTests.xctest"
+ditto --norsrc --noextattr build/Debug/ClearToneTests.xctest "$TEST_BUNDLE"
+if ! SIGN_LOG="$(codesign --force --sign - "$TEST_BUNDLE" 2>&1)"; then
+  printf '测试包签名失败，尚未运行 XCTest\n%s\n' "$SIGN_LOG" >&2
+  exit 1
+fi
 
 # 持久化隔离。
 #
@@ -36,19 +43,16 @@ codesign --force --sign - build/Debug/ClearToneTests.xctest 2>/dev/null
 # 另一个静默无效；而 `DemoAudioGeneratorTests` 压根不隔离，直接删改开发者真实
 # App 目录下的 tone_440.wav（同一个文件正被其它测试的 AVPlayer 打开）。
 # 现在一个环境变量管住全部：queue.json、settings、测试音频。
-TEST_STORAGE="$(mktemp -d "${TMPDIR:-/tmp}/cleartone-tests-XXXXXX")"
-export CLEARTONE_TEST_STORAGE_DIR="$TEST_STORAGE"
-cleanup() { rm -rf "$TEST_STORAGE"; }
-trap cleanup EXIT
+export CLEARTONE_TEST_STORAGE_DIR="$TEST_ROOT/storage"
+mkdir "$CLEARTONE_TEST_STORAGE_DIR"
 
-LOG="$(mktemp -t cleartone-xctest).log"
-: > "$LOG"
+LOG="$(mktemp -t cleartone-xctest)"
 
 STATUS=0
 TOTAL_CASES=0
 if [ "$#" -eq 0 ]; then
   set +e
-  xcrun xctest build/Debug/ClearToneTests.xctest >> "$LOG" 2>&1
+  xcrun xctest "$TEST_BUNDLE" >> "$LOG" 2>&1
   STATUS=$?
   set -e
   TOTAL_CASES=$(grep -c "^Test Case .* started\\." "$LOG" || true)
@@ -56,9 +60,9 @@ else
   # 一个 -XCTest 只接受一个选择器。逐个运行才能覆盖命令行里的每一个类，
   # 并能识别「选择器拼错、0 个用例但进程仍返回 0」的假绿。
   for SELECTOR in "$@"; do
-    SELECTOR_LOG="$(mktemp -t cleartone-xctest-selector).log"
+    SELECTOR_LOG="$(mktemp -t cleartone-xctest-selector)"
     set +e
-    xcrun xctest -XCTest "$SELECTOR" build/Debug/ClearToneTests.xctest > "$SELECTOR_LOG" 2>&1
+    xcrun xctest -XCTest "$SELECTOR" "$TEST_BUNDLE" > "$SELECTOR_LOG" 2>&1
     SELECTOR_STATUS=$?
     set -e
     cat "$SELECTOR_LOG" >> "$LOG"
@@ -86,12 +90,12 @@ fi
 SKIPPED=$(grep -c "was skipped" "$LOG" || true)
 if [ "${SKIPPED:-0}" -gt 0 ]; then
   echo "⚠️  $SKIPPED 处被 XCTSkip 跳过（环境原因），别把这次运行当成全绿"
-  grep -E "was skipped" "$LOG" | sed 's/^/   /' | head -20
+  grep -m 20 "was skipped" "$LOG" | sed 's/^/   /'
 fi
 
 if [ "$STATUS" -ne 0 ]; then
   echo "--- 失败详情 ---"
-  grep -E "error:|failed \(|选择器|没有执行到测试用例" "$LOG" | head -40
+  grep -m 40 -E "error:|failed \(|选择器|没有执行到测试用例" "$LOG" || tail -20 "$LOG"
   echo "--- 完整日志：$LOG"
   exit "$STATUS"
 fi

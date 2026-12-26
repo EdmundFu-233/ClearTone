@@ -106,14 +106,14 @@ static Task<SearchResult> overlappingPage(QString query, SearchType type, int pa
 {
     SearchResult result;
     result.hasMore = true;
-    if (page <= 2) {
+    if (page <= 3) {
         result = StubMusicProvider::page(query, type, 1, true);
-        const auto next = StubMusicProvider::page(query, type, page, true);
+        const auto next = StubMusicProvider::page(query, type, page == 2 ? 1 : page, true);
         result.songs.append(next.songs);
         result.artists.append(next.artists);
         result.albums.append(next.albums);
         result.playlists.append(next.playlists);
-        if (page == 2) result.totalCount = 0;
+        if (page >= 2) result.totalCount = 0;
     }
     co_return result;
 }
@@ -131,6 +131,12 @@ void SearchSessionTests::testOverlappingPages()
         QCOMPARE(countFor(*session.result(), type), 1);
         session.loadMore();
         QVERIFY(until([&] { return !session.isLoadingMore(); }));
+        QCOMPARE(countFor(*session.result(), type), 1);
+        QVERIFY(session.result()->lastPageWasDuplicate);
+        QVERIFY(session.result()->hasMore);
+        session.loadMore();
+        QVERIFY(until([&] { return !session.isLoadingMore(); }));
+        QVERIFY(!session.result()->lastPageWasDuplicate);
         QCOMPARE(countFor(*session.result(), type), 2);
         QCOMPARE(session.result()->totalCount, 100);
         session.loadMore();

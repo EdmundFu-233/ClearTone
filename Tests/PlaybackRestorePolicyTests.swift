@@ -15,6 +15,13 @@ final class PlaybackRestorePolicyTests: XCTestCase {
         XCTAssertEqual(PlaybackRestorePolicy.restoredPosition(saved: 0, restorePosition: false), 0)
     }
 
+    func testCompletedTracksRestartAndUnknownDurationStillRestores() {
+        XCTAssertEqual(PlaybackRestorePolicy.restoredPosition(saved: 30, restorePosition: true, duration: 30), 0)
+        XCTAssertEqual(PlaybackRestorePolicy.restoredPosition(saved: 90, restorePosition: true, duration: 30), 0)
+        XCTAssertEqual(PlaybackRestorePolicy.restoredPosition(saved: 25, restorePosition: true, duration: 30), 25)
+        XCTAssertEqual(PlaybackRestorePolicy.restoredPosition(saved: 25, restorePosition: true, duration: 0), 25)
+    }
+
     func testRejectsNonFiniteOrNegativeSavedValues() {
         XCTAssertEqual(PlaybackRestorePolicy.restoredPosition(saved: .nan, restorePosition: true), 0)
         XCTAssertEqual(PlaybackRestorePolicy.restoredPosition(saved: .infinity, restorePosition: true), 0)

@@ -32,6 +32,8 @@ public final class PlayerController: ObservableObject {
     }
     @Published public var queue = PlayQueue()
     @Published public private(set) var currentSong: Song?
+    /// 首次加入队列、或删除正在播放的末项后，仍能从队列的选中项开始播放。
+    public var canPlayOrResume: Bool { currentSong != nil || !queue.isEmpty }
     /// 最近播放（最新在前，最多 100 首，落盘持久化）
     @Published public private(set) var recentlyPlayed: [Song] = []
     /// 用户设定的全局音质偏好，可能是 `.unknown`（= 跟随账号自动）。
@@ -121,41 +123,33 @@ public final class PlayerController: ObservableObject {
     @Published public private(set) var sleepTimerEndDate: Date?
     private var sleepTimerTask: Task<Void, Never>?
 
-    /// 睡眠定时器剩余秒数（0 表示未设置）。供 UI 每秒刷新倒计时。
-    @Published public private(set) var sleepTimerRemaining: TimeInterval = 0
+    /// 倒计时由可见的菜单或标签局部刷新，避免每秒使所有播放器观察者失效。
+    public var sleepTimerRemaining: TimeInterval {
+        max(0, sleepTimerEndDate?.timeIntervalSinceNow ?? 0)
+    }
 
-    /// 设置睡眠定时器。`minutes` <= 0 视为取消。
     public func setSleepTimer(minutes: Double) {
         sleepTimerTask?.cancel()
         sleepTimerTask = nil
-        guard minutes > 0 else {
+        let seconds = minutes * 60
+        guard seconds.isFinite, seconds > 0, seconds < Double(Int64.max) else {
             sleepTimerEndDate = nil
-            sleepTimerRemaining = 0
             return
         }
-        let end = Date().addingTimeInterval(minutes * 60)
+        let end = Date().addingTimeInterval(seconds)
         sleepTimerEndDate = end
-        sleepTimerRemaining = minutes * 60
-
         sleepTimerTask = Task { [weak self] in
+            // 最多每分钟校正一次系统时间变化，最后一次直接睡到目标时间。
             while !Task.isCancelled {
                 let remaining = end.timeIntervalSinceNow
                 guard remaining > 0 else { break }
-                try? await Task.sleep(for: .seconds(1))
-                guard !Task.isCancelled else { return }
-                await MainActor.run {
-                    guard let self else { return }
-                    self.sleepTimerRemaining = max(0, remaining)
-                }
+                do { try await Task.sleep(for: .seconds(min(60, remaining))) }
+                catch { return }
             }
-            guard !Task.isCancelled else { return }
-            await MainActor.run {
-                guard let self else { return }
-                self.sleepTimerEndDate = nil
-                self.sleepTimerRemaining = 0
-                // 只暂停，不清队列、不停止 —— 用户醒来后按播放即可继续
-                self.pause()
-            }
+            guard !Task.isCancelled, let self, self.sleepTimerEndDate == end else { return }
+            self.sleepTimerEndDate = nil
+            self.sleepTimerTask = nil
+            self.pause()
         }
     }
 
@@ -254,7 +248,7 @@ public final class PlayerController: ObservableObject {
     /// 取址在途时播放器可能尚未创建，单独记录以便暂停和恢复共享这一请求。
     private var isLoadInFlight = false
     private var pendingRestoreTime: TimeInterval?
-    private var pendingAutoplay = true
+    private var pendingAutoplay = false
     private var lastProgressSaveAt = Date.distantPast
     private let progressSaveInterval: TimeInterval = 5
 
@@ -369,9 +363,6 @@ public final class PlayerController: ObservableObject {
         cancelRecoveryWork()
         loadTask?.cancel()
         loadTask = nil
-        seekTask?.cancel()
-        seekTask = nil
-        isUserSeeking = false
         isCurrentPreview = false
         actualQuality = nil
         isCurrentFromCache = false
@@ -395,6 +386,7 @@ public final class PlayerController: ObservableObject {
         currentSong = song
         duration = song.duration
         currentTime = restoreTime ?? 0
+        timePublisher.send(currentTime)
         lastPlaybackPosition = currentTime
         bufferedTime = 0
         pendingRestoreTime = restoreTime
@@ -751,6 +743,7 @@ public final class PlayerController: ObservableObject {
     }
 
     public func resume() {
+        guard canPlayOrResume else { return }
         #if os(iOS)
         do {
             try activateAudioSession()
@@ -829,6 +822,7 @@ public final class PlayerController: ObservableObject {
     /// 从持久化状态重建播放（重启后首次点播放时调用），恢复保存的进度
     private func beginRestoredPlayback(autoplay: Bool) {
         guard let song = currentSong, playerItem == nil else { return }
+        if autoplay, recentlyPlayed.first?.id != song.id { recordHistory(song) }
         beginPlay(song, restoreTime: currentTime > 0 ? currentTime : nil, autoplay: autoplay)
     }
 
@@ -880,7 +874,7 @@ public final class PlayerController: ObservableObject {
         // NaN/±Inf 不得进入状态：进度条的区间上界取自 `max(duration, 1)`，
         // 而 Swift 的 `max(NaN, 1)` 返回 NaN —— 拖出来的就是 NaN。
         // 它一旦写进 currentTime，持久化快照会整份编码失败。
-        guard time.isFinite else { return }
+        guard let time = seekTarget(time) else { return }
         isUserSeeking = true
         currentTime = time
         timePublisher.send(time)
@@ -888,7 +882,7 @@ public final class PlayerController: ObservableObject {
 
     /// 拖动结束：提交一次精确 seek
     public func commitSeek(to time: TimeInterval) {
-        guard time.isFinite else { return }
+        guard let time = seekTarget(time) else { return }
         isUserSeeking = true
         currentTime = time
         timePublisher.send(time)
@@ -898,6 +892,17 @@ public final class PlayerController: ObservableObject {
         let token = seekToken
         let generation = currentGeneration
         seekTask?.cancel()
+        // 取址中、等待 item 就绪、暂停恢复和失败重试时，播放器尚不能 seek。
+        // 记录最后一次提交的位置，交给 startAudio 或下一次重建播放源时使用。
+        // 这里也不能取消首次缓冲的超时监测。
+        guard itemReady, playerItem != nil else {
+            isUserSeeking = false
+            pendingRestoreTime = time
+            lastPlaybackPosition = time
+            updateNowPlayingElapsedTime()
+            persistState()
+            return
+        }
         cancelStallWatch()
         cancelCacheDownload(allowRetry: true)
         seekTask = Task { [weak self] in
@@ -911,13 +916,25 @@ public final class PlayerController: ObservableObject {
             let finished = await self.player?.seek(to: cmTime, toleranceBefore: .zero, toleranceAfter: .zero)
             guard token == self.seekToken, generation == self.currentGeneration, !Task.isCancelled else { return }
             self.isUserSeeking = false
-            if finished == true { self.lastPlaybackPosition = time }
+            if finished == true {
+                self.lastPlaybackPosition = time
+            } else {
+                self.currentTime = self.lastPlaybackPosition
+                self.timePublisher.send(self.currentTime)
+            }
             if self.sourceURL?.isFileURL == false { self.startStallWatch() }
             self.updateNowPlayingElapsedTime()
             if self.currentSong != nil {
                 self.persistState(structureChanged: false)
             }
         }
+    }
+
+    private func seekTarget(_ time: TimeInterval) -> TimeInterval? {
+        guard currentSong != nil, time.isFinite else { return nil }
+        let target = max(0, time)
+        if duration.isFinite, duration > 0 { return min(duration, target) }
+        return target < Double(Int64.max) / 600 ? target : nil
     }
 
     /// 保留旧接口：内部按"预览 + 立即提交"处理，供键盘/菜单等一次性跳转使用
@@ -944,8 +961,7 @@ public final class PlayerController: ObservableObject {
 
     /// 相对当前进度跳转。菜单/键盘的 ±15 秒。
     public func seek(by seconds: TimeInterval) {
-        let target = min(max(0, currentTime + seconds), duration > 0 ? duration : .greatestFiniteMagnitude)
-        commitSeek(to: target)
+        commitSeek(to: currentTime + seconds)
     }
 
     // MARK: - 队列操作
@@ -967,16 +983,29 @@ public final class PlayerController: ObservableObject {
         // 于是 `queue.currentItem` 变成**上一首**，照原逻辑会倒着播回去。
         let removedLastCurrent = wasCurrent && queue.currentIndex == queue.items.count - 1
         guard queue.remove(itemID: itemID) else { return }
-        persistState(structureChanged: true)
         // 删除的是正在播放的条目：立即同步到新的当前歌曲，避免结束回调再推进一次导致跳歌
-        guard wasCurrent else { return }
+        guard wasCurrent else {
+            persistState(structureChanged: true)
+            return
+        }
         if removedLastCurrent {
             stopPlayback()
         } else if let next = queue.currentItem {
-            play(song: next.song)
+            if playbackState.isPlayIntentActive {
+                play(song: next.song)
+            } else {
+                // 编辑队列不改变暂停意图，也不为下一首提前取址、下载或写播放历史。
+                stopPlayback(selecting: next.song)
+            }
         } else {
             stopPlayback()
         }
+    }
+
+    /// 确认框打开期间队列可能被替换。按条目 UUID 校验，不能只比较歌曲或数量。
+    func clearQueue(ifMatching snapshot: [QueueItem]) {
+        guard !snapshot.isEmpty, queue.items == snapshot else { return }
+        clearQueue()
     }
 
     public func clearQueue() {
@@ -1111,7 +1140,7 @@ public final class PlayerController: ObservableObject {
 
     /// 换音质后重拉当前这首：进度与播放状态都保住
     private func reloadCurrentSongForQualityChange() {
-        guard let song = currentSong else { return }
+        guard let song = currentSong, song.source == .netease else { return }
         // 播放源不存在时什么都不做。
         //
         // 冷启动恢复出的暂停态就是这种形态：`player == nil`、UI 上有
@@ -1367,8 +1396,10 @@ public final class PlayerController: ObservableObject {
         currentSong = queue.currentItem?.song
         duration = currentSong?.duration ?? 0
         currentTime = PlaybackRestorePolicy.restoredPosition(
-            saved: data.currentTime, restorePosition: restorePosition
+            saved: data.currentTime, restorePosition: restorePosition && queue.items.indices.contains(data.currentIndex),
+            duration: duration
         )
+        lastPlaybackPosition = currentTime
 
         // 恢复位置但不自动出声；实际重建播放器发生在用户点击播放
         if let song = currentSong {
@@ -1387,6 +1418,9 @@ public final class PlayerController: ObservableObject {
     /// 产生额外中断与延迟尖峰、CPU 峰值更高（每次重新协商解码器），
     /// 也让「无缝切歌」无法实现。
     private func detachCurrentItem() {
+        seekTask?.cancel()
+        seekTask = nil
+        isUserSeeking = false
         probeTask?.cancel()
         probeTask = nil
         sourceURL = nil
@@ -1426,8 +1460,8 @@ public final class PlayerController: ObservableObject {
         player = nil
     }
 
-    /// 停止播放并回到空闲态（清空队列等边界）
-    private func stopPlayback() {
+    /// 停止并解绑播放源。暂停时删掉当前项，只选中后继曲目，等用户再次点播放。
+    private func stopPlayback(selecting song: Song? = nil) {
         // 递增代次使所有在途请求/回调作废（generation 校验失败，不再写状态、不再重建播放器）
         currentGeneration += 1
         pendingAutoplay = false
@@ -1439,17 +1473,16 @@ public final class PlayerController: ObservableObject {
         loadTask?.cancel()
         loadTask = nil
         isLoadInFlight = false
-        seekTask?.cancel()
         // 停止/清队列后系统媒体中心的封面任务没有意义：不取消的话它会在
         // 停止之后继续下载、解码，并把大图写进封面缓存
         artworkTask?.cancel()
         artworkTask = nil
-        isUserSeeking = false
         // 停止播放是彻底边界：销毁播放器实例，避免空转的解码器与音频会话
         teardownPlayer()
-        currentSong = nil
-        duration = 0
+        currentSong = song
+        duration = song?.duration ?? 0
         currentTime = 0
+        timePublisher.send(0)
         bufferedTime = 0
         pendingRestoreTime = nil
         isCurrentPreview = false
@@ -1458,8 +1491,13 @@ public final class PlayerController: ObservableObject {
         // 复位缓存保护：换歌/停止后上一首的缓存文件不再被占用
         audioCache.setCurrentCachedSong(nil)
         lastPlaybackPosition = 0
-        playbackState = .idle
-        MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+        if let song {
+            playbackState = .paused(songID: song.id)
+            updateNowPlayingInfo(loadArtwork: false)
+        } else {
+            playbackState = .idle
+            MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+        }
         updateNowPlayingPlaybackState()
         persistState(structureChanged: true)
     }

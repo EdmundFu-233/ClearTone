@@ -53,6 +53,7 @@ struct SearchResult {
     QList<Playlist> playlists;
     int totalCount = 0;
     bool hasMore = false;
+    bool lastPageWasDuplicate = false;
 
     qsizetype loadedCount() const
     {

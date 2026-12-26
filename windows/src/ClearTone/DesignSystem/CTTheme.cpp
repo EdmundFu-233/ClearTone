@@ -69,6 +69,7 @@ QString applicationStyle()
         QPushButton[ctRole="link"] { background: transparent; color: %7; padding: 4px 8px; }
         QPushButton[ctRole="link"]:hover { color: %4; background: %6; }
         QPushButton:disabled { color: %7; }
+        QPushButton[ctRole="primary"]:disabled { background: %6; color: %7; border-color: %3; }
         QLineEdit, QComboBox, QDoubleSpinBox, QTextEdit, QPlainTextEdit {
             background: %2; color: %1; border: 1px solid %3; border-radius: 8px; padding: 8px 10px;
             selection-background-color: palette(highlight); selection-color: palette(highlighted-text);

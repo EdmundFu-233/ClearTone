@@ -157,9 +157,7 @@ public final class AmbientBackgroundRenderer: NSObject, MTKViewDelegate {
         guard animationEnabled,
               device != nil,
               let commandQueue = commandQueue,
-              let pipelineState = pipelineState,
-              let drawable = view.currentDrawable,
-              let renderPassDescriptor = view.currentRenderPassDescriptor else {
+              let pipelineState = pipelineState else {
             return
         }
 
@@ -168,7 +166,10 @@ public final class AmbientBackgroundRenderer: NSObject, MTKViewDelegate {
         // 这里只做**只读**判断；真正的占位在下方紧贴 commit 处 ——
         // 反过来写的话，下面的降帧 / makeCommandBuffer 早退各漏一个名额，
         // 几帧之后就被自己锁死。
-        if inFlightGate.isFull { return }
+        // currentDrawable 可能等待可用的交换链缓冲；队列已满时不要先获取它。
+        guard !inFlightGate.isFull,
+              let drawable = view.currentDrawable,
+              let renderPassDescriptor = view.currentRenderPassDescriptor else { return }
 
         let now = CFAbsoluteTimeGetCurrent()
         let time = Float(now - startTime)
@@ -256,7 +257,7 @@ public struct MetalBackgroundView: NSViewRepresentable {
         view.device = context.coordinator.metalDevice
         view.delegate = context.coordinator
         view.enableSetNeedsDisplay = false
-        view.isPaused = false
+        view.isPaused = !isAnimating
         view.framebufferOnly = true
         view.layer?.isOpaque = false
         view.clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 0)

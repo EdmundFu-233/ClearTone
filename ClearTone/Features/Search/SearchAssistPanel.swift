@@ -5,12 +5,11 @@ import SwiftUI
 /// 网易云的搜索框在未输入时展示热搜与历史，输入时展示联想下拉。
 /// 三种状态互斥，由 `keyword` 是否为空决定。
 struct SearchAssistPanel: View {
+    @State private var confirmingClear = false
     let keyword: String
+    let canReturn: Bool
     let onPick: (String) -> Void
     let onPickSuggestion: (SearchSuggestion) -> Void
-    /// 收起下拉。这是下拉面板**唯一**的关闭入口：
-    /// 面板是 inline 的（把结果区往下推），不是浮窗，所以既没有「点击外部关闭」，
-    /// 也没有窗口级 Esc；原先只能靠选中一项、切分类或输入框失焦来收起。
     let onClose: () -> Void
 
     @ObservedObject var store: SearchAssistStore
@@ -25,8 +24,21 @@ struct SearchAssistPanel: View {
             // 细窄的关闭条。空关键词时下方已经有「搜索历史 / 热门搜索」两个分区头，
             // 再插一条完整页头会和它们打架，所以只放一个右对齐的关闭按钮。
             HStack {
+                if !trimmed.isEmpty {
+                    Label("搜索建议", systemImage: "text.magnifyingglass")
+                        .font(CTTypography.caption)
+                        .foregroundStyle(.secondary)
+                        .padding(.leading, CTSpacing.sm)
+                }
                 Spacer(minLength: 0)
-                CTCloseButton(onClose: onClose)
+                if canReturn {
+                    Button("返回搜索结果", action: onClose)
+                        .buttonStyle(.link)
+                        .help("返回搜索结果（Esc）")
+                } else {
+                    CTCloseButton(onClose: onClose)
+                        .accessibilityLabel("收起搜索建议")
+                }
             }
             .padding(.horizontal, CTSpacing.sm)
             .padding(.top, CTSpacing.xs)
@@ -40,6 +52,10 @@ struct SearchAssistPanel: View {
             }
         }
         .onExitCommand { onClose() }
+        .confirmationDialog("清空全部搜索历史？", isPresented: $confirmingClear, titleVisibility: .visible) {
+            Button("清空历史", role: .destructive) { store.clearHistory() }
+            Button("取消", role: .cancel) {}
+        }
         .background(CTColors.panel(for: colorScheme))
         .clipShape(RoundedRectangle(cornerRadius: CTRadius.medium))
         .overlay(
@@ -56,11 +72,11 @@ struct SearchAssistPanel: View {
         if store.isLoadingSuggestions && store.suggestions.isEmpty {
             HStack(spacing: CTSpacing.sm) {
                 ProgressView().controlSize(.small)
-                Text("搜索中...").font(CTTypography.caption).foregroundStyle(.secondary)
+                Text("正在获取建议…").font(CTTypography.caption).foregroundStyle(.secondary)
             }
             .padding(CTSpacing.lg)
         } else if store.suggestions.isEmpty {
-            Text("没有联想结果")
+            Text("暂无建议，按回车直接搜索")
                 .font(CTTypography.caption)
                 .foregroundStyle(CTColors.textSecondary(for: colorScheme))
                 .padding(CTSpacing.lg)
@@ -133,7 +149,7 @@ struct SearchAssistPanel: View {
                 .foregroundStyle(CTColors.textSecondary(for: colorScheme))
             Spacer()
             if !store.history.isEmpty {
-                Button("清空") { store.clearHistory() }
+                Button("清空…") { confirmingClear = true }
                     .buttonStyle(.plain)
                     .font(CTTypography.caption)
             }

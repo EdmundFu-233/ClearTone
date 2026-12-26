@@ -31,12 +31,10 @@ public:
 protected:
     void showEvent(QShowEvent* event) override;
     void hideEvent(QHideEvent* event) override;
-    void resizeEvent(QResizeEvent* event) override;
 
 private:
     void render();
     void renderAssist();
-    void updateAssistHeight();
     void renderTypePicker();
     void scheduleRender();
     void scheduleAssist();
@@ -47,6 +45,8 @@ private:
     void clearSearch();
     void switchType(SearchType type);
     void closeAssist();
+    void cancelEditing();
+    void confirmClearHistory();
     void pickTerm(const QString& term);
     void pickSuggestion(const SearchSuggestion& suggestion);
     void syncDraft(const QString& text);
@@ -67,6 +67,7 @@ private:
     SearchAssistStore m_assist;
 
     QLineEdit* m_searchBox = nullptr;
+    QPushButton* m_submitButton = nullptr;
     QPushButton* m_clearButton = nullptr;
     QWidget* m_typePicker = nullptr;
     QHBoxLayout* m_typePickerLayout = nullptr;

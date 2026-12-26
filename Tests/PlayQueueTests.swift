@@ -6,6 +6,37 @@ final class PlayQueueTests: XCTestCase {
         Song(id: id, title: "Song \(id)", artists: [Artist(id: "a1", name: "Artist")], source: .netease)
     }
 
+    func testEmptyAppendKeepsInsertionSafe() {
+        var queue = PlayQueue()
+        queue.append(contentsOf: [])
+        XCTAssertEqual(queue.currentIndex, -1)
+        queue.insertNext(makeSong(id: "1"))
+        XCTAssertEqual(queue.currentItem?.song.id, "1")
+    }
+
+    func testStaleMoveOffsetsAreIgnored() {
+        var queue = PlayQueue()
+        queue.replace(with: [makeSong(id: "1"), makeSong(id: "2")])
+        let original = queue.items
+        queue.move(fromOffsets: IndexSet([0, 2]), toOffset: 1)
+        queue.move(fromOffsets: IndexSet(integer: 0), toOffset: 3)
+        XCTAssertEqual(queue.items, original)
+    }
+
+    func testReplayingSameEntryDoesNotCreateShuffleHistory() {
+        var queue = PlayQueue()
+        queue.mode = .shuffle
+        let song = makeSong(id: "1")
+        queue.replace(with: [song, song])
+        let first = queue.items[0].id
+        XCTAssertTrue(queue.jumpTo(itemID: first))
+        XCTAssertFalse(queue.hasPrevious)
+        XCTAssertTrue(queue.jumpTo(itemID: queue.items[1].id))
+        XCTAssertTrue(queue.jumpTo(itemID: queue.items[1].id))
+        XCTAssertEqual(queue.previous()?.id, first)
+        XCTAssertFalse(queue.hasPrevious)
+    }
+
     func testReplaceAndNavigate() {
         var queue = PlayQueue()
         let songs = (1...5).map { makeSong(id: "\($0)") }
@@ -53,6 +84,42 @@ final class PlayQueueTests: XCTestCase {
         queue.replace(with: [makeSong(id: "1")])
         let next = queue.handleEnded()
         XCTAssertEqual(next?.song.id, "1")
+    }
+
+    func testShufflePreviousCrossesRoundWithoutExcludingPreviousTracks() throws {
+        var queue = PlayQueue()
+        queue.mode = .shuffle
+        queue.replace(with: (1...5).map { makeSong(id: String($0)) })
+        var firstRound = [try XCTUnwrap(queue.currentItem?.id)]
+        for _ in 1..<5 { firstRound.append(try XCTUnwrap(queue.next()?.id)) }
+        let next = try XCTUnwrap(queue.handleEnded()?.id)
+        XCTAssertNotEqual(next, firstRound.last)
+        XCTAssertTrue(queue.hasPrevious)
+        var rewind = queue
+        for id in firstRound.reversed() { XCTAssertEqual(rewind.previous()?.id, id) }
+        XCTAssertFalse(rewind.hasPrevious)
+
+        var secondRound = [next]
+        for _ in 1..<5 { secondRound.append(try XCTUnwrap(queue.next()?.id)) }
+        XCTAssertEqual(Set(firstRound), Set(secondRound))
+        XCTAssertEqual(Set(secondRound).count, 5)
+        queue.clear()
+        queue.append(makeSong(id: "solo"))
+        _ = queue.next()
+        XCTAssertFalse(queue.hasPrevious)
+    }
+
+    func testShuffleRemovalPrunesPreviousRound() throws {
+        var queue = PlayQueue()
+        queue.mode = .shuffle
+        queue.replace(with: (1...3).map { makeSong(id: String($0)) })
+        _ = queue.next()
+        let last = try XCTUnwrap(queue.next()?.id)
+        _ = queue.next()
+        XCTAssertTrue(queue.remove(itemID: last))
+        XCTAssertNotEqual(queue.previous()?.id, last)
+        queue.replace(with: [makeSong(id: "new")])
+        XCTAssertFalse(queue.hasPrevious)
     }
 
     func testShuffleHistory() {

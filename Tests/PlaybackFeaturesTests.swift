@@ -96,6 +96,20 @@ final class PlaybackFeaturesTests: XCTestCase {
 
     // MARK: - 睡眠定时器
 
+    func testReplacingTimerCancelsOldDeadline() async throws {
+        let player = PlayerController.shared
+        player.setSleepTimer(minutes: 0.001)
+        player.setSleepTimer(minutes: 15)
+        try await Task.sleep(for: .milliseconds(150))
+        XCTAssertGreaterThan(player.sleepTimerRemaining, 890)
+        player.setSleepTimer(minutes: 0.001)
+        for _ in 0..<100 where player.sleepTimerEndDate != nil {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertNil(player.sleepTimerEndDate)
+        XCTAssertEqual(player.sleepTimerRemaining, 0)
+    }
+
     func testSleepTimerSetsAndCancels() {
         let player = PlayerController.shared
         XCTAssertNil(player.sleepTimerEndDate)

@@ -58,13 +58,12 @@ final class SearchAssistStore: ObservableObject {
 
     /// 输入变化时调用。内部节流 + 代次隔离。
     func querySuggestions(_ keyword: String) {
-        debounceTask?.cancel()
         let trimmed = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else {
-            suggestions = []
-            isLoadingSuggestions = false
-            return
-        }
+        guard !trimmed.isEmpty else { clearSuggestions(); return }
+        debounceTask?.cancel()
+        // 250 ms 等待期也属于新关键词，不能让用户点到上一批联想。
+        suggestions = []
+        isLoadingSuggestions = true
         let token = UUID()
         suggestionToken = token
         debounceTask = Task { [weak self] in
@@ -75,7 +74,6 @@ final class SearchAssistStore: ObservableObject {
     }
 
     private func fetchSuggestions(_ keyword: String, token: UUID) async {
-        isLoadingSuggestions = true
         defer {
             if suggestionToken == token { isLoadingSuggestions = false }
         }
@@ -91,7 +89,9 @@ final class SearchAssistStore: ObservableObject {
     }
 
     func clearSuggestions() {
+        suggestionToken = UUID()
         debounceTask?.cancel()
+        debounceTask = nil
         suggestions = []
         isLoadingSuggestions = false
     }

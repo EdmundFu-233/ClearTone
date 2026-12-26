@@ -26,6 +26,17 @@ struct IOSCover: View {
                 image = loaded
             }
         }
+        .onAppear {
+            // 离屏时图片已释放。内存缓存仍在就同步取回，避免返回列表时先闪一下占位图。
+            guard loadedURL != url, let cached = CoverLoader.shared.cachedImage(url: url, pointSize: size) else { return }
+            image = cached
+            loadedURL = url
+        }
+        .onDisappear {
+            // Lazy 列表会保留屏幕外行的状态，图片由有容量上限的缓存持有即可。
+            image = nil
+            loadedURL = nil
+        }
     }
 }
 
@@ -41,8 +52,12 @@ final class CoverLoader {
     static let shared = CoverLoader()
     private let memory = NSCache<NSString, UIImage>()
     /// 在途请求：同一 URL 并发时复用同一个 Task
-    private var inFlight: [String: Task<UIImage?, Never>] = [:]
+    private let requests = CoverRequestPool<UIImage>()
     private let session: URLSession
+
+    func releaseMemoryCache() {
+        memory.removeAllObjects()
+    }
 
     private init() {
         memory.countLimit = 200
@@ -94,31 +109,34 @@ final class CoverLoader {
         return components.url ?? url
     }
 
+    private static func request(_ url: URL, pointSize: CGFloat) -> (sized: URL, pixels: Int, key: String) {
+        let pixels = min(1800, max(96, Int(quantizedPointSize(pointSize) * 3)))
+        let sized = sizedURL(url, pixels: pixels)
+        return (sized, pixels, "\(sized.absoluteString)@\(pixels)")
+    }
+
+    /// 只查内存缓存，不发请求。
+    func cachedImage(url: URL?, pointSize: CGFloat) -> UIImage? {
+        guard let url else { return nil }
+        return memory.object(forKey: Self.request(url, pointSize: pointSize).key as NSString)
+    }
+
     func load(url: URL?, pointSize: CGFloat) async -> UIImage? {
         guard let url else { return nil }
-        let quantized = Self.quantizedPointSize(pointSize)
-        let pixels = min(1800, max(96, Int(quantized * 3)))
-        let sized = Self.sizedURL(url, pixels: pixels)
-        let key = "\(sized.absoluteString)@\(pixels)"
+        let (sized, pixels, key) = Self.request(url, pointSize: pointSize)
 
         if let image = memory.object(forKey: key as NSString) { return image }
-        if let existing = inFlight[key] { return await existing.value }
-
-        let task = Task<UIImage?, Never> { [session] in
-            await Self.fetchImage(session: session, from: sized, pixels: pixels)
+        return await requests.image(for: key) { [session, memory] in
+            guard let image = await Self.fetchImage(session: session, from: sized, pixels: pixels),
+                  !Task.isCancelled else { return nil }
+            memory.setObject(image, forKey: key as NSString, cost: Self.cacheCost(of: image))
+            return image
         }
-        inFlight[key] = task
-        let result = await task.value
-        inFlight[key] = nil
-        if let result {
-            memory.setObject(result, forKey: key as NSString, cost: Self.cacheCost(of: result))
-        }
-        return result
     }
 
     /// 下载并解码；连接失败时换一个 host 重试（路径在 p1~p4 上通用）
     private static func fetchImage(session: URLSession, from url: URL, pixels: Int) async -> UIImage? {
-        if let raw = await downloadOnce(session: session, from: url) {
+        if let raw = await downloadOnce(session: session, from: url), !Task.isCancelled {
             return await decode(raw, pixels: pixels)
         }
         guard !Task.isCancelled else { return nil }
@@ -129,7 +147,7 @@ final class CoverLoader {
             if Task.isCancelled { return nil }
             components?.host = "\(candidateHost).music.126.net"
             guard let candidate = components?.url else { continue }
-            if let raw = await downloadOnce(session: session, from: candidate) {
+            if let raw = await downloadOnce(session: session, from: candidate), !Task.isCancelled {
                 return await decode(raw, pixels: pixels)
             }
         }

@@ -174,9 +174,14 @@ struct NowPlayingView: View {
 
     private var playbackControls: some View {
         HStack(spacing: 32) {
-            Button { player.previous() } label: {
-                Image(systemName: "backward.end.fill").font(.system(size: 24)).frame(width: 44, height: 44)
-            }.accessibilityLabel("上一首").help("上一首")
+            observingPlaybackTime(player) { _ in
+                Button { player.previous() } label: {
+                    Image(systemName: "backward.end.fill").font(.system(size: 24)).frame(width: 44, height: 44)
+                }
+                .disabled(!player.canGoPrevious)
+                .accessibilityLabel(player.canRestartCurrentSong ? "从头播放" : "上一首")
+                .help(player.canRestartCurrentSong ? "从头播放" : "上一首")
+            }
             Button { player.togglePlayPause() } label: {
                 Image(systemName: player.playbackState.isPlayIntentActive ? "pause.fill" : "play.fill")
                     .font(.system(size: 25, weight: .semibold))
@@ -188,10 +193,12 @@ struct NowPlayingView: View {
             .help(player.playbackState.isPlayIntentActive ? "暂停" : "播放")
             Button { player.next() } label: {
                 Image(systemName: "forward.end.fill").font(.system(size: 24)).frame(width: 44, height: 44)
-            }.accessibilityLabel("下一首").help("下一首")
+            }
+            .disabled(!player.queue.hasNext)
+            .accessibilityLabel("下一首").help("下一首")
         }
         .buttonStyle(PlaybackPressStyle())
-        .disabled(player.currentSong == nil)
+        .disabled(!player.canPlayOrResume)
     }
 
     @ViewBuilder private var playbackStatus: some View {
@@ -285,8 +292,12 @@ private struct MacLyricsPane: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .onAppear { time = player.currentTime }
         .onChange(of: player.currentSong) { _, _ in time = player.currentTime; userScrolling = false }
+        .onChange(of: lyrics.lines.first?.id) { _, _ in time = player.currentTime }
+        .onChange(of: settings.settings.lyricOffset) { _, _ in time = player.currentTime }
         .onReceive(player.timePublisher) { value in
-            guard scenePhase == .active else { return }
+            guard scenePhase == .active,
+                  LRCParser.highlightChanged(in: lyrics.lines, from: time, to: value,
+                                             offset: settings.settings.lyricOffset) else { return }
             time = value
         }
         .onChange(of: scenePhase) { _, phase in

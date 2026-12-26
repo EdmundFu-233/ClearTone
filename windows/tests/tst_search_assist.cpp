@@ -87,6 +87,12 @@ void SearchAssistStoreTests::testSuggestionsAreDebounced()
     QCOMPARE(source.suggestionCalls, QStringList{QStringLiteral("周杰伦的")});
     QCOMPARE(store.suggestions().size(), 1);
     QVERIFY(!store.isLoadingSuggestions());
+
+    store.querySuggestions(QStringLiteral("新关键词"));
+    QVERIFY(store.suggestions().isEmpty());
+    QVERIFY(store.isLoadingSuggestions());
+    store.clearSuggestions();
+    QVERIFY(!store.isLoadingSuggestions());
 }
 
 void SearchAssistStoreTests::testSuggestionFailureIsSilent()

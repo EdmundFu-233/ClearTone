@@ -12,10 +12,11 @@
 #include "DesignSystem/FlowLayout.h"
 #include <QHBoxLayout>
 #include <QInputMethodEvent>
-#include <QResizeEvent>
+#include <QMouseEvent>
 #include <QKeyEvent>
 #include <QLabel>
 #include <QLineEdit>
+#include <QMessageBox>
 #include <QListWidget>
 #include <QPalette>
 #include <QProgressBar>
@@ -42,7 +43,10 @@ IMusicSocialProvider& socialProvider()
 void clearLayout(QLayout* layout)
 {
     while (QLayoutItem* item = layout->takeAt(0)) {
-        if (QWidget* widget = item->widget()) widget->deleteLater();
+        if (QWidget* widget = item->widget()) {
+            widget->hide();
+            widget->deleteLater();
+        }
         if (QLayout* child = item->layout()) {
             clearLayout(child);
             child->deleteLater();
@@ -86,6 +90,12 @@ protected:
     {
         QLineEdit::focusInEvent(event);
         if (onFocus) onFocus();
+    }
+
+    void mousePressEvent(QMouseEvent* event) override
+    {
+        QLineEdit::mousePressEvent(event);
+        if (event->button() == Qt::LeftButton && onFocus) onFocus();
     }
 
     void keyPressEvent(QKeyEvent* event) override
@@ -185,6 +195,7 @@ SearchView::SearchView(QWidget* parent)
 
     auto* searchBox = new SearchLineEdit(searchBar);
     m_searchBox = searchBox;
+    m_searchBox->setObjectName(QStringLiteral("ctSearchInput"));
     m_searchBox->setPlaceholderText(QStringLiteral("搜索歌曲、歌手、专辑、歌单"));
     m_searchBox->setAccessibleName(QStringLiteral("搜索音乐"));
     m_searchBox->setFrame(false);
@@ -192,17 +203,23 @@ SearchView::SearchView(QWidget* parent)
                                    "QLineEdit:focus { border-color: palette(link); }")
                                    .arg(CTColors::textPrimary().name()));
     searchBox->onFocus = [this] {
+        if (m_assistOpen) return;
         m_assistOpen = true;
-        detach(m_assist.loadHotTermsAsync());
+        if (!m_searchBox->text().trimmed().isEmpty()) m_assist.querySuggestions(m_searchBox->text());
+        else detach(m_assist.loadHotTermsAsync());
         renderAssist();
     };
     searchBox->onSubmit = [this] { submit(); };
-    searchBox->onEscape = [this] { closeAssist(); };
+    searchBox->onEscape = [this] { cancelEditing(); };
     connect(m_searchBox, &QLineEdit::textChanged, this, [this](const QString& text) {
         if (m_suppressTextChange) return;
+        if (text.trimmed().isEmpty()) {
+            clearSearch();
+            return;
+        }
         m_session.setDraftQuery(text);
-        m_clearButton->setVisible(!text.isEmpty());
-        if (!m_searchBox->hasFocus()) return;
+        m_clearButton->setVisible(true);
+        if (!isVisible()) return;
         m_assistOpen = true;
         m_assist.querySuggestions(text);
         renderAssist();
@@ -210,6 +227,7 @@ SearchView::SearchView(QWidget* parent)
     searchBarLayout->addWidget(m_searchBox, 1);
 
     m_clearButton = new QPushButton(QStringLiteral("✕"), searchBar);
+    m_clearButton->setObjectName(QStringLiteral("ctSearchClear"));
     m_clearButton->setFlat(true);
     m_clearButton->setAccessibleName(QStringLiteral("清空搜索"));
     m_clearButton->setCursor(Qt::PointingHandCursor);
@@ -220,6 +238,10 @@ SearchView::SearchView(QWidget* parent)
     m_clearButton->setVisible(false);
     connect(m_clearButton, &QPushButton::clicked, this, [this] { clearSearch(); });
     searchBarLayout->addWidget(m_clearButton, 0, Qt::AlignVCenter);
+    m_submitButton = ui::accentButton(QStringLiteral("搜索"));
+    m_submitButton->setObjectName(QStringLiteral("ctSearchSubmit"));
+    connect(m_submitButton, &QPushButton::clicked, this, &SearchView::submit);
+    searchBarLayout->addWidget(m_submitButton, 0, Qt::AlignVCenter);
 
     auto* searchWrap = new QWidget(this);
     auto* searchWrapLayout = new QVBoxLayout(searchWrap);
@@ -232,7 +254,7 @@ SearchView::SearchView(QWidget* parent)
     assistScroll->setFrameShape(QFrame::NoFrame);
     assistScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     assistScroll->setObjectName(QStringLiteral("ctSearchAssist"));
-    assistScroll->setFixedHeight(0);
+    assistScroll->setStyleSheet(QStringLiteral("QScrollArea#ctSearchAssist { background: transparent; }"));
     m_assistHost = assistScroll;
     auto* assistContent = new QWidget();
     assistScroll->setWidget(assistContent);
@@ -240,8 +262,8 @@ SearchView::SearchView(QWidget* parent)
     m_assistLayout = new QVBoxLayout(assistContent);
     m_assistLayout->setContentsMargins(CTSpacing::Lg, CTSpacing::Xs, CTSpacing::Lg, 0);
     m_assistLayout->setSpacing(0);
+    m_assistLayout->setAlignment(Qt::AlignTop);
     m_assistHost->setVisible(false);
-    root->addWidget(m_assistHost);
 
     m_typePicker = new QWidget(this);
     m_typePickerLayout = new QHBoxLayout(m_typePicker);
@@ -249,6 +271,7 @@ SearchView::SearchView(QWidget* parent)
     m_typePickerLayout->setSpacing(CTSpacing::Sm);
     renderTypePicker();
     root->addWidget(m_typePicker);
+    root->addWidget(m_assistHost, 1);
 
     m_resultHost = new QWidget(this);
     m_resultLayout = new QVBoxLayout(m_resultHost);
@@ -263,7 +286,7 @@ SearchView::SearchView(QWidget* parent)
     root->addWidget(m_footerHost);
 
     m_lastDataContextKey = AppState::shared().dataContextKey();
-    m_lastExternalQuery = AppState::shared().searchQuery();
+
     m_appObserver = AppState::shared().changed.subscribe([this] { scheduleAppChange(); });
     m_contextObserver = AppState::shared().dataContextChanged.subscribe([this] { scheduleAppChange(); });
     m_session.onChanged = [this] { scheduleRender(); };
@@ -287,12 +310,27 @@ SearchView::~SearchView()
 void SearchView::showEvent(QShowEvent* event)
 {
     QWidget::showEvent(event);
-    applyExternalQuery(AppState::shared().searchQuery());
+    const auto external = AppState::shared().searchQuery();
+    if (external != m_lastExternalQuery) {
+        m_lastExternalQuery = external;
+        applyExternalQuery(external);
+    } else if (!external.isEmpty() && !m_session.hasActiveQuery()
+               && m_session.draftQuery().trimmed() == external) {
+        // Only restart a submitted first page interrupted by navigation.
+        m_session.submit(m_searchType);
+    } else if (m_session.draftQuery().trimmed() != m_session.activeQuery().value_or(QString())
+               || !m_session.hasActiveQuery()) {
+        m_assistOpen = true;
+        m_assist.querySuggestions(m_session.draftQuery());
+    }
+    renderAssist();
 }
 
 void SearchView::hideEvent(QHideEvent* event)
 {
     QWidget::hideEvent(event);
+    m_assistOpen = false;
+    m_assist.clearSuggestions();
     m_session.cancelInFlight();
     render();
 }
@@ -369,7 +407,12 @@ void SearchView::submit()
 {
     const QString keyword = m_searchBox->text().trimmed();
     if (keyword.isEmpty()) return;
-    m_session.setDraftQuery(keyword);
+    if (m_session.isLoading() && m_session.activeQuery() == keyword && m_session.activeType() == m_searchType) {
+        closeAssist();
+        return;
+    }
+    syncDraft(keyword);
+    m_lastExternalQuery = keyword;
     m_assist.recordSearch(keyword);
     if (AppState::shared().searchQuery() != keyword) AppState::shared().setSearchQuery(keyword);
     closeAssist();
@@ -384,8 +427,12 @@ void SearchView::clearSearch()
     m_suppressTextChange = false;
     m_clearButton->setVisible(false);
     m_session.reset();
+    m_lastExternalQuery.clear();
+    AppState::shared().setSearchQuery(QString());
     m_assist.clearSuggestions();
-    closeAssist();
+    m_searchBox->setFocus(Qt::OtherFocusReason);
+    m_assistOpen = true;
+    renderAssist();
     render();
 }
 
@@ -394,20 +441,40 @@ void SearchView::switchType(SearchType type)
     if (m_searchType == type) return;
     m_searchType = type;
     renderTypePicker();
-    closeAssist();
-    if (m_searchBox->text().trimmed().isEmpty()) {
-        m_session.reset();
-        render();
-    } else {
-        submit();
-    }
+    if (!m_searchBox->text().trimmed().isEmpty()) submit();
 }
 
 void SearchView::closeAssist()
 {
-    if (!m_searchBox->hasFocus()) m_searchBox->setFocus(Qt::OtherFocusReason);
     m_assistOpen = false;
+    m_assist.clearSuggestions();
     renderAssist();
+}
+
+void SearchView::cancelEditing()
+{
+    const auto committed = m_session.activeQuery().value_or(m_lastExternalQuery);
+    if (!committed.isEmpty()) {
+        syncDraft(committed);
+        if (!m_session.hasActiveQuery()) m_session.submit(m_searchType);
+    }
+    closeAssist();
+}
+
+void SearchView::confirmClearHistory()
+{
+    auto* box = new QMessageBox(QMessageBox::Question, QStringLiteral("清空搜索历史"),
+        QStringLiteral("清空全部搜索历史？"), QMessageBox::NoButton, this);
+    box->setObjectName(QStringLiteral("ctConfirmClearHistory"));
+    box->setAttribute(Qt::WA_DeleteOnClose);
+    auto* cancel = box->addButton(QStringLiteral("取消"), QMessageBox::RejectRole);
+    auto* clear = box->addButton(QStringLiteral("清空历史"), QMessageBox::DestructiveRole);
+    box->setDefaultButton(cancel);
+    box->setEscapeButton(cancel);
+    connect(box, &QMessageBox::buttonClicked, this, [this, clear](QAbstractButton* button) {
+        if (button == clear) m_assist.clearHistory();
+    });
+    box->open();
 }
 
 void SearchView::syncDraft(const QString& text)
@@ -422,7 +489,6 @@ void SearchView::syncDraft(const QString& text)
 void SearchView::pickTerm(const QString& term)
 {
     syncDraft(term);
-    closeAssist();
     submit();
 }
 
@@ -463,6 +529,9 @@ void SearchView::renderTypePicker()
 void SearchView::render()
 {
     const bool loading = m_session.isLoading();
+    const auto keyword = m_session.draftQuery().trimmed();
+    m_submitButton->setEnabled(!keyword.isEmpty() && !(loading && m_session.activeQuery() == keyword
+        && m_session.activeType() == m_searchType));
     const std::optional<QString>& error = m_session.errorMessage();
     const SearchType type = m_session.displayType();
     const QString key = resultKey();
@@ -607,7 +676,9 @@ QWidget* SearchView::buildFooter()
         return panel;
     }
     if (result->hasMore) {
-        auto* more = ui::ghostButton(QStringLiteral("加载更多"));
+        if (result->lastPageWasDuplicate) summary->setText(QStringLiteral("本页结果均已显示"));
+        auto* more = ui::ghostButton(result->lastPageWasDuplicate
+            ? QStringLiteral("继续下一页") : QStringLiteral("加载更多"));
         connect(more, &QPushButton::clicked, this, [this] {
             m_session.loadMore();
         });
@@ -618,6 +689,8 @@ QWidget* SearchView::buildFooter()
 
 void SearchView::renderAssist()
 {
+    m_resultHost->setVisible(!m_assistOpen);
+    m_footerHost->setVisible(!m_assistOpen);
     if (!m_assistOpen) {
         m_assistHost->setVisible(false);
         clearLayout(m_assistLayout);
@@ -638,14 +711,18 @@ void SearchView::renderAssist()
 
     auto* closeRow = new QWidget(panel);
     auto* closeLayout = new QHBoxLayout(closeRow);
-    closeLayout->setContentsMargins(0, 0, 0, 0);
+    closeLayout->setContentsMargins(CTSpacing::Lg, 0, CTSpacing::Sm, 0);
+    if (!m_session.draftQuery().trimmed().isEmpty())
+        closeLayout->addWidget(ui::secondaryLabel(QStringLiteral("搜索建议")));
     closeLayout->addStretch(1);
-    auto* close = ui::linkButton(QStringLiteral("✕"), [this] { closeAssist(); });
-    close->setAccessibleName(QStringLiteral("关闭搜索联想"));
+    auto* close = ui::linkButton(!m_lastExternalQuery.isEmpty() ? QStringLiteral("返回搜索结果") : QStringLiteral("收起"),
+        [this] { cancelEditing(); });
+    close->setAccessibleName(m_lastExternalQuery.isEmpty() ? QStringLiteral("收起搜索建议") : QStringLiteral("返回搜索结果"));
     closeLayout->addWidget(close);
     panelLayout->addWidget(closeRow);
 
     const QString keyword = m_session.draftQuery().trimmed();
+    panel->setAccessibleName(keyword.isEmpty() ? QStringLiteral("搜索历史和热门搜索") : QStringLiteral("搜索建议"));
     if (!keyword.isEmpty()) {
         panelLayout->addWidget(buildSuggestions());
     } else {
@@ -657,31 +734,15 @@ void SearchView::renderAssist()
     m_assistLayout->addWidget(panel);
     m_assistHost->setVisible(true);
     panel->show();
-    updateAssistHeight();
-}
-
-void SearchView::resizeEvent(QResizeEvent* event)
-{
-    QWidget::resizeEvent(event);
-    updateAssistHeight();
-}
-
-void SearchView::updateAssistHeight()
-{
-    if (!m_assistOpen || !m_assistHost || m_assistLayout->count() == 0) return;
-    const int available = qMax(0, width() - 2 * static_cast<int>(CTSpacing::Lg));
-    const int desiredHeight = qMax(m_assistLayout->sizeHint().height(),
-        m_assistLayout->heightForWidth(available));
-    m_assistHost->setFixedHeight(qBound(24, desiredHeight, qMin(220, qMax(80, height() / 2))));
 }
 
 QWidget* SearchView::buildSuggestions()
 {
     if (m_assist.isLoadingSuggestions() && m_assist.suggestions().isEmpty()) {
-        return sectionMessage(QStringLiteral("搜索中…"));
+        return sectionMessage(QStringLiteral("正在获取建议…"));
     }
     if (m_assist.suggestions().isEmpty()) {
-        return sectionMessage(QStringLiteral("没有联想结果"));
+        return sectionMessage(QStringLiteral("暂无建议，按回车直接搜索"));
     }
 
     auto* rows = new QWidget();
@@ -739,10 +800,9 @@ QWidget* SearchView::buildHistory()
     headerLayout->addWidget(title, 0, Qt::AlignVCenter);
     headerLayout->addStretch(1);
     if (!m_assist.history().isEmpty()) {
-        headerLayout->addWidget(ui::linkButton(QStringLiteral("清空"), [this] {
-            m_assist.clearHistory();
-            renderAssist();
-        }));
+        auto* clear = ui::linkButton(QStringLiteral("清空…"), [this] { confirmClearHistory(); });
+        clear->setObjectName(QStringLiteral("ctClearSearchHistory"));
+        headerLayout->addWidget(clear);
     }
     layout->addWidget(header);
 
@@ -856,11 +916,11 @@ void SearchView::hookScrollbar(QScrollBar* bar)
 
 void SearchView::onResultScroll()
 {
-    if (m_restoringScroll || m_scrollBar == nullptr) return;
+    if (m_assistOpen || m_restoringScroll || m_scrollBar == nullptr) return;
     if (m_scrollBar->maximum() <= 0) return;
     if (m_scrollBar->maximum() - m_scrollBar->value() > qMax(1, m_scrollBar->pageStep() / 3)) return;
     if (m_session.isLoading() || m_session.isLoadingMore() || m_session.paginationError()) return;
-    if (!m_session.result().has_value() || !m_session.result()->hasMore) return;
+    if (!m_session.result() || !m_session.result()->hasMore || m_session.result()->lastPageWasDuplicate) return;
     m_session.loadMore();
 }
 

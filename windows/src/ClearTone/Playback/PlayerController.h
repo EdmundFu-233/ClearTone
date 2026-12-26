@@ -36,6 +36,7 @@ public:
     void setVolume(float value);
     bool isMuted() const { return m_isMuted; }
     void setMuted(bool value);
+    quint64 queueEntriesRevision() const { return m_queueEntriesRevision; }
     PlayQueue& queue() { return m_queue; }
     const PlayQueue& queue() const { return m_queue; }
     const std::optional<Song>& currentSong() const { return m_currentSong; }
@@ -130,7 +131,7 @@ private:
         const PlayableURL& playable, const Song& song, quint64 generation, CancellationToken ct);
     void onPlayableFailed(
         const MusicException& error, const Song& song, quint64 generation, CancellationToken ct);
-    void startPlayback(const QUrl& url, const Song& song, quint64 generation);
+    void startPlayback(QUrl url, const Song& song, quint64 generation);
     void ensureEngine();
     void applyVolumeToPlayer();
     void detachCurrentMedia();
@@ -166,8 +167,8 @@ private:
     void persistState();
     void persistProgressThrottled();
     bool loadPersistedState(bool restorePosition);
-    void stopPlayback();
-    void notifyQueueChanged();
+    void stopPlayback(std::optional<Song> pausedSong = std::nullopt);
+    void notifyQueueChanged(bool entriesChanged = true);
     void updateNowPlayingInfo();
     void updateNowPlayingElapsedTime();
     void updateNowPlayingPlaybackState();
@@ -211,6 +212,7 @@ private:
     double m_sleepTimerRemaining = 0;
 
     PlayQueue m_queue;
+    quint64 m_queueEntriesRevision = 0;
     QList<Song> m_recentlyPlayed;
     QList<SongQualityOverride> m_songQualityOverrides;
 

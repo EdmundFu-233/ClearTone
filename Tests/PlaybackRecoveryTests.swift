@@ -64,6 +64,84 @@ final class PlaybackRecoveryTests: XCTestCase {
         throw MusicError.requestTimeout
     }
 
+    func testQueuedSongCanStartWithoutCurrentSongAndPausedRemovalStaysSilent() async throws {
+        let gate = ManualGate()
+        defer { gate.open() }
+        let provider = GatedProvider(gate: gate, url: audio)
+        player.setProvider(provider)
+        XCTAssertFalse(player.canPlayOrResume)
+        player.appendToQueue([song("first"), song("second")])
+        XCTAssertNil(player.currentSong)
+        XCTAssertTrue(player.canPlayOrResume)
+        player.togglePlayPause()
+        try await wait { await provider.callCount == 1 }
+        player.pause()
+        player.removeFromQueue(itemID: player.queue.items[0].id)
+        XCTAssertEqual(player.currentSong?.id, "second")
+        XCTAssertEqual(player.playbackState, .paused(songID: "second"))
+        XCTAssertEqual(player.currentTime, 0)
+        XCTAssertEqual(player.recentlyPlayed.map(\.id), ["first"])
+
+        // 放行已删除歌曲的旧请求，再手动起播。队列编辑不能提前请求第二首。
+        gate.open()
+        player.commitSeek(to: 5)
+        player.togglePlayPause()
+        try await wait { self.player.playbackState.isPlaying }
+        let requests = await provider.requests
+        XCTAssertEqual(requests.map(\.songID), ["first", "second"])
+        XCTAssertGreaterThanOrEqual(player.currentTime, 5)
+        XCTAssertEqual(player.recentlyPlayed.map(\.id), ["second", "first"])
+        player.removeFromQueue(itemID: player.queue.items[0].id)
+        XCTAssertFalse(player.canPlayOrResume)
+    }
+
+    func testSeekWhileFetchingCommitsOnlyLatestPositionToAudio() async throws {
+        let gate = ManualGate()
+        defer { gate.open() }
+        let provider = GatedProvider(gate: gate, url: audio)
+        player.setProvider(provider)
+        player.play(songs: [song("delayed")])
+        try await wait { await provider.callCount == 1 }
+        player.previewSeek(to: -12)
+        XCTAssertEqual(player.currentTime, 0)
+        player.commitSeek(to: 99)
+        XCTAssertEqual(player.currentTime, 20)
+        player.commitSeek(to: 6)
+        player.commitSeek(to: .nan)
+        XCTAssertEqual(player.currentTime, 6)
+        gate.open()
+        // 等真实时钟前进，不能只测拖动时预先写入的 UI 数字。
+        try await wait { self.player.playbackState.isPlaying && self.player.currentTime > 6.1 }
+        XCTAssertLessThan(player.currentTime, 9)
+        let count = await provider.callCount
+        XCTAssertEqual(count, 1)
+    }
+
+    func testSeekDuringRetryIsUsedByReplacementItem() async throws {
+        let url = audio
+        let provider = GatedProvider { _, count in
+            if count == 1 { throw MusicError.requestTimeout }
+            return PlayableURL(url: url, quality: AudioQuality(level: .exhigh))
+        }
+        player.setProvider(provider)
+        player.play(songs: [song("retry")])
+        try await wait { await self.clock.delays == [.seconds(1)] }
+        player.commitSeek(to: 8)
+        await clock.release(.seconds(1))
+        try await wait { self.player.playbackState.isPlaying && self.player.currentTime > 8.1 }
+        let requests = await provider.requests
+        XCTAssertEqual(requests.map(\.forceRefresh), [false, true])
+    }
+
+    func testGlobalQualityChangeLeavesLocalSourceAttached() async throws {
+        player.play(songs: [Song(id: "local", title: "local", artists: [], duration: 20,
+                                 source: .local, localFileURL: audio)])
+        try await wait { self.player.playbackState.isPlaying }
+        player.setRequestedQuality(.standard)
+        XCTAssertEqual(player.sourceURL, audio)
+        XCTAssertTrue(player.playbackState.isPlaying)
+    }
+
     func testFirstTimeoutRetriesSameSongAndCancellationStopsImmediately() async throws {
         let url = audio
         let provider = GatedProvider { _, count in
@@ -123,7 +201,9 @@ final class PlaybackRecoveryTests: XCTestCase {
         await clock.release(.seconds(1))
         try await wait { self.player.playbackState.isPlaying && self.player.sourceURL == new }
         XCTAssertEqual(player.queue.currentIndex, 1)
-        XCTAssertGreaterThanOrEqual(player.currentTime, position)
+        // seek 完成回调先写入原值，随后 AVPlayer 时间观察者报告 600 时基下的实际落点。
+        let seekPosition = CMTime(seconds: position, preferredTimescale: 600).seconds
+        XCTAssertGreaterThanOrEqual(player.currentTime, min(position, seekPosition))
         let requests = await provider.requests
         XCTAssertEqual(requests.map(\.forceRefresh), [false, true])
     }

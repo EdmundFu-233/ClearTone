@@ -77,7 +77,7 @@ struct IOSRootView: View {
             // An explicit shortcut opens the tab root. Resizing and account changes preserve the stack.
             .id(tabResets[tab, default: 0])
             .safeAreaInset(edge: .bottom, spacing: 0) {
-                if player.currentSong != nil {
+                if player.canPlayOrResume {
                     IOSMiniPlayer { showPlayer = true }.padding(.horizontal, 12).padding(.bottom, 6)
                 }
             }
@@ -101,11 +101,10 @@ private struct IOSPlayerPresentation: ViewModifier {
 private struct IOSMiniPlayer: View {
     @EnvironmentObject private var player: PlayerController
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-    @State private var elapsed: Double = 0
     @Environment(\.dynamicTypeSize) private var typeSize
     let open: () -> Void
     var body: some View {
-        if let song = player.currentSong {
+        if let song = player.currentSong ?? player.queue.currentItem?.song ?? player.queue.items.first?.song {
             VStack(spacing: 0) {
                 let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 2)) : AnyLayout(HStackLayout(spacing: 8))
                 layout {
@@ -131,8 +130,10 @@ private struct IOSMiniPlayer: View {
                     }
 
                 }.padding(8)
-                GeometryReader { proxy in
-                    Capsule().fill(IOSTheme.accent).frame(width: proxy.size.width * progress)
+                PlaybackTimeObserver(player: player) { elapsed in
+                    GeometryReader { proxy in
+                        Capsule().fill(IOSTheme.accent).frame(width: proxy.size.width * progress(elapsed))
+                    }
                 }.frame(height: 2).accessibilityHidden(true).padding(.horizontal, 16)
             }.padding(.bottom, 6)
                 .background {
@@ -140,16 +141,14 @@ private struct IOSMiniPlayer: View {
                     else { RoundedRectangle(cornerRadius: 20).fill(.regularMaterial) }
                 }
                 .overlay { RoundedRectangle(cornerRadius: 20).stroke(.primary.opacity(0.06), lineWidth: 1) }
-                .onAppear { elapsed = player.currentTime }
-                .onReceive(player.timePublisher) { elapsed = $0 }
-                .onChange(of: player.currentSong?.id) { _, _ in elapsed = player.currentTime }
         }
     }
-    private var progress: CGFloat {
+    private func progress(_ elapsed: Double) -> CGFloat {
         guard player.duration.isFinite, player.duration > 0, elapsed.isFinite else { return 0 }
         return CGFloat(min(1, max(0, elapsed / player.duration)))
     }
     private func status(_ song: Song) -> String {
+        if player.currentSong == nil { return "待播放 · " + song.artistNames }
         if case .failed = player.playbackState { return "播放失败 · 点按查看" }
         if player.playbackState.isLoading { return "正在加载…" }
         if player.playbackState.isBuffering { return "正在缓冲…" }

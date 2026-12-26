@@ -18,9 +18,25 @@ struct SearchView: View {
             searchBar
             typePicker
 
-            // 结果区
-            if session.isLoading {
-                ProgressView()
+            if isShowingAssist {
+                SearchAssistPanel(
+                    keyword: session.draftQuery,
+                    canReturn: session.lastSubmittedQuery != nil,
+                    onPick: { term in
+                        session.draftQuery = term
+                        submit()
+                    },
+                    onPickSuggestion: { suggestion in
+                        dismissAssist()
+                        open(suggestion)
+                    },
+                    onClose: closeAssist,
+                    store: assist
+                )
+                .padding(.horizontal, CTSpacing.lg)
+                .frame(maxHeight: .infinity, alignment: .top)
+            } else if session.isLoading {
+                ProgressView("正在搜索…")
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if let error = session.errorMessage {
                 ErrorView(message: error) {
@@ -56,15 +72,21 @@ struct SearchView: View {
         }
         .background(CTColors.background(for: colorScheme))
         .onAppear {
-            guard let incoming = appState.pendingToolbarSearch else { return }
-            appState.pendingToolbarSearch = nil
-            session.draftQuery = incoming
-            if session.activeQuery != incoming || session.result == nil { submit() }
+            if let incoming = appState.pendingToolbarSearch {
+                appState.pendingToolbarSearch = nil
+                session.draftQuery = incoming
+                if session.activeQuery != incoming || session.result == nil { submit() }
+            } else {
+                session.resumeInterruptedSearch(type: searchType)
+                if session.hasUnsubmittedDraft || session.keyword.isEmpty { showAssist() }
+            }
         }
         .onReceive(NotificationCenter.default.publisher(for: .cleartoneFocusSearch)) { _ in
             isFieldFocused = true
+            if !isShowingAssist { showAssist() }
         }
         .onDisappear {
+            dismissAssist()
             session.cancelInFlight()
         }
         .onChange(of: appState.dataContextKey) { _, _ in
@@ -76,36 +98,34 @@ struct SearchView: View {
     // MARK: - 搜索栏（含热搜/历史/联想面板）
 
     private var searchBar: some View {
-        VStack(spacing: 0) {
+        HStack(spacing: CTSpacing.md) {
             HStack {
-                Image(systemName: "magnifyingglass")
-                    .foregroundStyle(.secondary)
-                TextField("搜索歌曲、歌手、专辑、歌单", text: $session.draftQuery)
-                    .textFieldStyle(.plain)
-                    .focused($isFieldFocused)
-                    .onSubmit { submit() }
-                    .onKeyPress(.escape) {
-                        guard isShowingAssist else { return .ignored }
-                        closeAssist()
-                        return .handled
+                Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                TextField("搜索歌曲、歌手、专辑、歌单", text: Binding(
+                    get: { session.draftQuery },
+                    set: { text in
+                        session.editDraft(text)
+                        showAssist()
                     }
-                    .onChange(of: session.draftQuery) { _, newValue in
-                        appState.searchQuery = newValue
-                        // 只在获得焦点时展示下拉，避免切页后残留一个浮层
-                        isShowingAssist = isFieldFocused
-                        if isFieldFocused { assist.querySuggestions(newValue) }
-                    }
+                ))
+                .textFieldStyle(.plain)
+                .focused($isFieldFocused)
+                .onSubmit { submit() }
+                .onChange(of: isFieldFocused) { _, focused in
+                    if focused && !isShowingAssist { showAssist() }
+                }
+                .onKeyPress(.escape) {
+                    guard isShowingAssist else { return .ignored }
+                    closeAssist()
+                    return .handled
+                }
                 if !session.draftQuery.isEmpty {
                     Button {
-                        // 键盘清空和点 × 必须走同一条路径：
-                        // 早期只让 × 调 resetSearch，导致用键盘删空后
-                        // 再切分类会命中「关键词为空 → 不搜索」而显示空白页
                         session.reset()
-                        assist.clearSuggestions()
-                        isShowingAssist = false
+                        isFieldFocused = true
+                        showAssist()
                     } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .foregroundStyle(.secondary)
+                        Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("清空搜索")
@@ -114,30 +134,12 @@ struct SearchView: View {
             .padding(CTSpacing.md)
             .ctGlassSurface()
 
-            if isShowingAssist {
-                SearchAssistPanel(
-                    keyword: session.draftQuery,
-                    onPick: { term in
-                        session.draftQuery = term
-                        isShowingAssist = false
-                        isFieldFocused = false
-                        submit()
-                    },
-                    onPickSuggestion: { suggestion in
-                        isShowingAssist = false
-                        isFieldFocused = false
-                        open(suggestion)
-                    },
-                    onClose: closeAssist,
-                    store: assist
-                )
-                .padding(.horizontal, CTSpacing.lg)
-                .padding(.top, CTSpacing.xs)
-                .transition(.opacity)
-            }
+            Button("搜索", action: submit)
+                .buttonStyle(.borderedProminent)
+                .controlSize(.large)
+                .disabled(session.keyword.isEmpty || (session.isLoading && !session.hasUnsubmittedDraft))
         }
         .padding(CTSpacing.lg)
-        .padding(.bottom, isShowingAssist ? 0 : CTSpacing.lg)
         .task { await assist.loadHotTerms() }
     }
 
@@ -153,39 +155,39 @@ struct SearchView: View {
         .padding(.horizontal, CTSpacing.lg)
         .padding(.bottom, CTSpacing.md)
         .onChange(of: searchType) { _, _ in
-            isShowingAssist = false
-            // 关键词为空时也要重置已提交的结果，
-            // 否则会显示上一个关键词在这个类型下的结果
-            if session.draftQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                session.reset()
-            } else {
-                submit()
-            }
+            if !session.keyword.isEmpty { submit() }
         }
     }
 
-    // MARK: - 动作
+    private func showAssist() {
+        isShowingAssist = true
+        assist.querySuggestions(session.keyword)
+    }
+
+    private func dismissAssist() {
+        isShowingAssist = false
+        isFieldFocused = false
+        assist.clearSuggestions()
+    }
 
     private func closeAssist() {
-        isShowingAssist = false
-        isFieldFocused = true
+        session.returnToLastSearch()
+        dismissAssist()
     }
 
     private func submit() {
-        let keyword = session.draftQuery.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !keyword.isEmpty else { return }
-        assist.recordSearch(keyword)
-        // 回写全局关键词：工具栏的输入框绑定在它上面，
-        // 不回写的话用户离开搜索页再回来，工具栏会是空的
-        appState.searchQuery = keyword
+        guard !session.keyword.isEmpty else { return }
+        dismissAssist()
+        guard !session.isLoading || session.hasUnsubmittedDraft || searchType != session.activeType else { return }
+        session.draftQuery = session.keyword
+        assist.recordSearch(session.keyword)
         session.submit(type: searchType)
     }
 
-    /// 联想项直接跳到对应详情页（而不是把它当关键词再搜一次）
     private func open(_ suggestion: SearchSuggestion) {
         switch suggestion.kind {
         case .song:
-            // 歌曲联想只给 id 和简要信息，拉详情再播
+            // 单曲联想没有完整播放元数据，进入对应单曲搜索。
             session.draftQuery = suggestion.title
             if searchType == .song { submit() }
             else { searchType = .song }
@@ -257,7 +259,12 @@ struct SearchResultList: View {
                         Button("重试加载更多", action: onLoadMore)
                     }.padding(CTSpacing.md)
                 } else if result.hasMore {
-                    Button("加载更多", action: onLoadMore).padding(CTSpacing.md)
+                    VStack(spacing: CTSpacing.sm) {
+                        if result.lastPageWasDuplicate {
+                            Text("本页结果均已显示").foregroundStyle(.secondary)
+                        }
+                        Button(result.lastPageWasDuplicate ? "继续下一页" : "加载更多", action: onLoadMore)
+                    }.padding(CTSpacing.md)
                 }
             }
             .padding(.bottom, CTSpacing.xl)
@@ -283,7 +290,7 @@ struct SearchResultList: View {
     /// 滚到最后一项就加载下一页 —— 此前只有单曲分支接了 onLoadMore，
     /// 于是歌手/专辑/歌单永远停在第一页 30 条。
     private func triggerLoadMoreIfNeeded(_ id: String) {
-        guard result.hasMore, paginationError == nil, !isLoadingMore else { return }
+        guard result.hasMore, !result.lastPageWasDuplicate, paginationError == nil, !isLoadingMore else { return }
         switch type {
         case .song: if id == result.songs.last?.id { onLoadMore() }
         case .artist: if id == result.artists.last?.id { onLoadMore() }

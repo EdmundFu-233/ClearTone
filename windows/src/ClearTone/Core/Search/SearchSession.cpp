@@ -29,6 +29,7 @@ void appendUnique(QList<T>& rows, const QList<T>& page)
 
 void appendPage(SearchResult& result, const SearchResult& page, SearchType type)
 {
+    const auto previousCount = result.loadedCount();
     switch (type) {
     case SearchType::Song: appendUnique(result.songs, page.songs); break;
     case SearchType::Artist: appendUnique(result.artists, page.artists); break;
@@ -37,6 +38,7 @@ void appendPage(SearchResult& result, const SearchResult& page, SearchType type)
     }
     if (page.totalCount > 0) result.totalCount = page.totalCount;
     result.hasMore = page.hasMore && !page.isEmpty();
+    result.lastPageWasDuplicate = result.hasMore && result.loadedCount() == previousCount;
 }
 
 } // namespace

@@ -61,7 +61,7 @@ struct PlayerBarView: View {
         HStack(spacing: CTSpacing.md) {
             // 封面
             Button(action: { appState.isNowPlayingExpanded = true }) {
-                CoverImage(url: player.currentSong?.coverURL, size: 56) {
+                CoverImage(url: (player.currentSong ?? player.queue.currentItem?.song)?.coverURL, size: 56) {
                     RoundedRectangle(cornerRadius: CTRadius.small)
                         .fill(CTColors.overlay(for: colorScheme))
                         .overlay(
@@ -78,12 +78,12 @@ struct PlayerBarView: View {
 
             // 歌名/歌手
             VStack(alignment: .leading, spacing: 2) {
-                Text(player.currentSong?.title ?? "未在播放")
+                Text(player.currentSong?.title ?? player.queue.currentItem?.song.title ?? "未在播放")
                     .font(CTTypography.bodyMedium)
                     .foregroundStyle(CTColors.textPrimary(for: colorScheme))
                     .lineLimit(1)
 
-                ArtistNameLinks(artists: player.currentSong?.artists ?? [])
+                ArtistNameLinks(artists: player.currentSong?.artists ?? player.queue.currentItem?.song.artists ?? [])
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
@@ -122,7 +122,7 @@ struct PlayerBarView: View {
                         .foregroundStyle(CTColors.accent(for: colorScheme))
                 }
                 .buttonStyle(.plain)
-                .disabled(player.currentSong == nil)
+                .disabled(!player.canPlayOrResume)
                 .accessibilityLabel(player.playbackState.isPlayIntentActive ? "暂停" : "播放")
                 .help(player.playbackState.isPlayIntentActive ? L10n.Common.pause : L10n.Common.play)
 

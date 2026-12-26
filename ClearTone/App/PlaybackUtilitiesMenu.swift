@@ -15,6 +15,16 @@ struct PlaybackUtilitiesMenu: View {
     private static let sleepMinutes: [Double] = [15, 30, 45, 60, 90, 120]
 
     var body: some View {
+        if let end = player.sleepTimerEndDate {
+            TimelineView(.periodic(from: .now, by: 1)) { context in
+                menu(remaining: ceil(max(0, end.timeIntervalSince(context.date))))
+            }
+        } else {
+            menu(remaining: 0)
+        }
+    }
+
+    private func menu(remaining: TimeInterval) -> some View {
         Menu {
             Section("倍速") {
                 ForEach(PlayerController.availableRates, id: \.self) { rate in
@@ -35,7 +45,7 @@ struct PlaybackUtilitiesMenu: View {
 
             Section("睡眠定时器") {
                 if player.sleepTimerEndDate != nil {
-                    Button("取消（剩余 \(Self.remainingLabel(player.sleepTimerRemaining))）") {
+                    Button("取消（剩余 \(Self.remainingLabel(remaining))）") {
                         player.cancelSleepTimer()
                     }
                 }
@@ -50,7 +60,7 @@ struct PlaybackUtilitiesMenu: View {
             if player.sleepTimerEndDate != nil {
                 HStack(spacing: 3) {
                     Image(systemName: "moon.zzz.fill")
-                    Text(Self.remainingLabel(player.sleepTimerRemaining))
+                    Text(Self.remainingLabel(remaining))
                         .font(.caption2)
                         .monospacedDigit()
                 }
@@ -74,7 +84,7 @@ struct PlaybackUtilitiesMenu: View {
         .help("倍速与睡眠定时器")
         .accessibilityLabel("倍速与睡眠定时器")
         .accessibilityValue(player.sleepTimerEndDate == nil
-            ? player.playbackRateLabel : "\(player.playbackRateLabel)，剩余 \(Self.remainingLabel(player.sleepTimerRemaining))")
+            ? player.playbackRateLabel : "\(player.playbackRateLabel)，剩余 \(Self.remainingLabel(remaining))")
     }
 
     private func rateLabel(_ rate: Float) -> String {

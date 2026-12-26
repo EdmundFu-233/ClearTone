@@ -131,6 +131,18 @@ public enum LRCParser {
         return lines.sorted { $0.time < $1.time }
     }
 
+    /// 普通歌词只在换行时刷新。逐字歌词还要处理向前、向后跨过任一字的开始时间。
+    static func highlightChanged(in lines: [LyricLine], from old: TimeInterval,
+                                 to new: TimeInterval, offset: TimeInterval) -> Bool {
+        guard old != new, !lines.isEmpty else { return false }
+        let index = currentLineIndex(in: lines, at: new, offset: offset)
+        guard index == currentLineIndex(in: lines, at: old, offset: offset) else { return true }
+        guard let index, let words = lines[index].words else { return false }
+        let low = min(old, new) + offset
+        let high = max(old, new) + offset
+        return words.contains { $0.time > low && $0.time <= high }
+    }
+
     // MARK: - 二分查找当前歌词行
     public static func currentLineIndex(in lines: [LyricLine], at time: TimeInterval, offset: TimeInterval = 0) -> Int? {
         guard !lines.isEmpty else { return nil }

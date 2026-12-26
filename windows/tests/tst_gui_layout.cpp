@@ -272,10 +272,72 @@ private slots:
             QCOMPARE(qApp->palette().color(QPalette::Window), CTColors::background());
             QCOMPARE(edit->text(), QStringLiteral("未提交的搜索词"));
             QVERIFY(stack->currentWidget()->styleSheet().contains(CTColors::background().name()));
-            QTRY_VERIFY(assist->isVisible() && assist->height() > 40 && assist->height() < 140);
+            QTRY_VERIFY(assist->isVisible());
+            auto* panel = assist->findChild<QFrame*>(QStringLiteral("ctAssistPanel"));
+            auto* bar = stack->currentWidget()->findChild<QFrame*>(QStringLiteral("ctSearchBar"));
+            QVERIFY(panel && bar);
+            QTRY_VERIFY(panel->height() > 40 && panel->height() < 140);
+            QVERIFY(bar->height() < 100);
             capture(mode == CTThemeMode::Dark ? QStringLiteral("search-900-dark") : QStringLiteral("search-900-light"), m_window.get());
         }
     }
+    void searchEditingDoesNotReviveClearedQueries()
+    {
+        auto& app = AppState::shared();
+        app.switchToTopLevel(Page::Search);
+        auto* page = m_window->findChild<QWidget*>(QStringLiteral("ctSearchView"));
+        QVERIFY(page);
+        auto* input = page->findChild<QLineEdit*>(QStringLiteral("ctSearchInput"));
+        auto* submit = page->findChild<QPushButton*>(QStringLiteral("ctSearchSubmit"));
+        auto* clear = page->findChild<QPushButton*>(QStringLiteral("ctSearchClear"));
+        auto* assist = page->findChild<QScrollArea*>(QStringLiteral("ctSearchAssist"));
+        QVERIFY(input && submit && clear && assist);
+        input->setFocus();
+        input->setText(QStringLiteral("  已提交  "));
+        QTRY_VERIFY(submit->isEnabled());
+        submit->click();
+        QCOMPARE(app.searchQuery(), QStringLiteral("已提交"));
+        QCOMPARE(input->text(), app.searchQuery());
+        QVERIFY(!assist->isVisible());
+
+        input->setFocus();
+        input->setText(QStringLiteral("新草稿"));
+        app.switchToTopLevel(Page::Recent);
+        app.switchToTopLevel(Page::Search);
+        QTRY_COMPARE(input->text(), QStringLiteral("新草稿"));
+        QTRY_VERIFY(assist->isVisible());
+        QTest::keyClick(input, Qt::Key_Escape);
+        QCOMPARE(input->text(), QStringLiteral("已提交"));
+        QVERIFY(!assist->isVisible());
+
+        input->setFocus();
+        input->selectAll();
+        QTest::keyClick(input, Qt::Key_Backspace);
+        QVERIFY(app.searchQuery().isEmpty());
+        QVERIFY(!submit->isEnabled() && !clear->isVisible());
+        QTRY_VERIFY(assist->isVisible());
+        QTRY_VERIFY(page->findChild<QPushButton*>(QStringLiteral("ctClearSearchHistory")));
+        auto* history = page->findChild<QPushButton*>(QStringLiteral("ctClearSearchHistory"));
+        history->click();
+        auto* box = page->findChild<QMessageBox*>(QStringLiteral("ctConfirmClearHistory"));
+        QVERIFY(box);
+        QCOMPARE(box->defaultButton(), box->escapeButton());
+        QTest::keyClick(box, Qt::Key_Escape);
+        QTRY_VERIFY(!page->findChild<QMessageBox*>(QStringLiteral("ctConfirmClearHistory")));
+        QTRY_VERIFY(page->findChild<QPushButton*>(QStringLiteral("ctClearSearchHistory")));
+        capture(QStringLiteral("search-history"), m_window.get());
+
+        input->setText(QStringLiteral("新搜索"));
+        QTest::keyClick(input, Qt::Key_Return);
+        QCOMPARE(app.searchQuery(), QStringLiteral("新搜索"));
+        clear->click();
+        app.switchToTopLevel(Page::Recent);
+        app.switchToTopLevel(Page::Search);
+        QTest::qWait(20);
+        QVERIFY(input->text().isEmpty() && app.searchQuery().isEmpty());
+        QVERIFY(!submit->isEnabled());
+    }
+
     void songRowsFitLongMetadata()
     {
         SongListView list;
@@ -373,7 +435,12 @@ private slots:
                 if (button->isVisible())
                     QVERIFY2(bar->rect().contains(QRect(button->mapTo(bar, QPoint()), button->size())), qPrintable(button->toolTip()));
             }
-            if (width <= 640) capture(QStringLiteral("search-%1").arg(width), m_window.get());
+            if (width <= 640) {
+                auto* panel = page->findChild<QFrame*>(QStringLiteral("ctAssistPanel"));
+                QVERIFY(panel && panel->isVisible());
+                QCOMPARE(panel->accessibleName(), QStringLiteral("搜索建议"));
+                capture(QStringLiteral("search-%1").arg(width), m_window.get());
+            }
         }
         edit->setFocus();
         QTest::keyClick(edit, Qt::Key_A, Qt::ControlModifier);
@@ -407,7 +474,9 @@ private slots:
         app.setShowQueue(true);
         QVERIFY(!clear->isEnabled());
         QVERIFY(!clear->geometry().intersects(close->geometry()));
-        QCOMPARE(overlay->findChildren<QPushButton*>().size(), 2);
+        auto* locate = overlay->findChild<QPushButton*>(QStringLiteral("ctQueueLocate"));
+        QVERIFY(locate && locate->isHidden());
+        QCOMPARE(overlay->findChildren<QPushButton*>().size(), 3);
 
         Song first;
         first.id = QStringLiteral("fixture-a");
@@ -426,11 +495,34 @@ private slots:
 
         Song second = first;
         second.id = QStringLiteral("fixture-b");
+        Artist artist;
+        artist.alias << QStringLiteral("Sky");
+        second.artists.append(artist);
+        second.album = Album{QStringLiteral("7"), QStringLiteral("初雪"), std::nullopt};
         second.title = QStringLiteral("云影 · A Very Long Song Title");
         player.appendToQueue({first, second, first});
         QTRY_COMPARE(list->count(), 3);
         const auto before = player.queue().items;
         QVERIFY(before.at(0).id != before.at(2).id);
+        auto* search = overlay->findChild<QLineEdit*>(QStringLiteral("ctQueueSearch"));
+        QVERIFY(search);
+        auto* position = overlay->findChild<QLabel*>(QStringLiteral("ctQueueCount"));
+        QVERIFY(position);
+        QTest::keyClick(close, Qt::Key_F, Qt::ControlModifier);
+        if (m_window->isActiveWindow()) QTRY_VERIFY(search->hasFocus());
+        search->setText(QStringLiteral(" SKY  雪 云影 "));
+        QVERIFY(list->isRowHidden(0) && !list->isRowHidden(1) && list->isRowHidden(2));
+        QVERIFY(!clear->isEnabled());
+        QCOMPARE(position->text(), QStringLiteral("匹配 1 / 3 首"));
+        search->setText(QStringLiteral("morning"));
+        QVERIFY(!list->isRowHidden(0) && list->isRowHidden(1) && !list->isRowHidden(2));
+        search->setText(QStringLiteral("missing"));
+        QVERIFY(list->isHidden());
+        QTest::keyClick(search, Qt::Key_Escape);
+        QVERIFY(app.showQueue());
+        QVERIFY(search->text().isEmpty());
+        QVERIFY(!list->isHidden() && clear->isEnabled());
+        QCOMPARE(player.queue().items, before);
         auto* accessibleList = QAccessible::queryAccessibleInterface(list);
         QVERIFY(accessibleList);
         QCOMPARE(accessibleList->text(QAccessible::Name), QStringLiteral("播放队列曲目"));
@@ -490,11 +582,55 @@ private slots:
         QVERIFY(player.queue().items.isEmpty());
         QTRY_VERIFY(!clear->isEnabled());
 
+        player.appendToQueue({first});
+        QTRY_COMPARE(list->count(), 1);
+        clear->click();
+        auto* staleBox = overlay->findChild<QMessageBox*>(confirmation);
+        QVERIFY(staleBox);
+        player.clearQueue();
+        player.appendToQueue({first});
+        const auto replacement = player.queue().items;
+        for (auto* button : staleBox->buttons()) {
+            if (staleBox->buttonRole(button) == QMessageBox::DestructiveRole) {
+                button->click();
+                break;
+            }
+        }
+        QCOMPARE(player.queue().items, replacement);
+        player.clearQueue();
         player.appendToQueue(QList<Song>(120, first));
         QTRY_COMPARE(list->count(), 120);
         QTRY_VERIFY(list->verticalScrollBar()->maximum() > 0);
         list->scrollToBottom();
         QVERIFY(list->visualItemRect(list->item(119)).intersects(list->viewport()->rect()));
+        QVERIFY(locate->isVisible());
+        const auto entry = player.queue().items.at(76).id;
+        const QPersistentModelIndex unchanged(list->model()->index(45, 0));
+        QSignalSpy resets(list->model(), &QAbstractItemModel::modelReset);
+        QSignalSpy changes(list->model(), &QAbstractItemModel::dataChanged);
+        player.jumpTo(entry);
+        QTRY_VERIFY(list->item(76)->data(Qt::AccessibleTextRole).toString().contains(QStringLiteral("当前曲目")));
+        QVERIFY(unchanged.isValid());
+        QCOMPARE(resets.count(), 0);
+        for (const auto& change : changes) {
+            const int row = change.at(0).value<QModelIndex>().row();
+            QVERIFY(row == 0 || row == 76);
+        }
+        QVERIFY(!list->item(0)->data(Qt::AccessibleTextRole).toString().contains(QStringLiteral("当前曲目")));
+        list->scrollToTop();
+        search->setText(QStringLiteral("missing"));
+        locate->click();
+        QVERIFY(search->text().isEmpty());
+        QCOMPARE(list->currentRow(), 76);
+        QTRY_VERIFY(list->visualItemRect(list->item(76)).intersects(list->viewport()->rect()));
+        QCOMPARE(player.queue().currentItem()->id, entry);
+        QCOMPARE(position->text(), QStringLiteral("当前 77 / 120 首"));
+        capture(QStringLiteral("queue-locate-500"), m_window.get());
+        list->scrollToTop();
+        app.setShowQueue(false);
+        app.setShowQueue(true);
+        QTRY_VERIFY(list->visualItemRect(list->item(76)).intersects(list->viewport()->rect()));
+        QCOMPARE(list->currentRow(), 76);
         player.clearQueue();
         QTRY_COMPARE(list->count(), 0);
 
