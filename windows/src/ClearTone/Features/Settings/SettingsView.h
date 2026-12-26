@@ -55,7 +55,6 @@ private:
     QPushButton* m_clearCacheButton = nullptr;
     QLabel* m_accountText = nullptr;
     QPushButton* m_logoutButton = nullptr;
-    QLabel* m_saveHint = nullptr;
     QLabel* m_updateHint = nullptr;
     QPushButton* m_updateButton = nullptr;
     QPushButton* m_downloadButton = nullptr;

@@ -247,21 +247,21 @@ Task<void> NeteaseSocialProvider::manipulatePlaylistTracks(
 Task<void> NeteaseSocialProvider::subscribeAlbum(
     const QString& id, bool subscribe, CancellationToken ct)
 {
-    co_await toggleSub(QStringLiteral("/album/sub"), id, subscribe, QStringLiteral("专辑"),
+    co_await toggleSub(QStringLiteral("/album/sub"), id, subscribe, QStringLiteral("收藏专辑"),
         QStringLiteral("id"), ct);
 }
 
 Task<void> NeteaseSocialProvider::subscribeArtist(
     const QString& id, bool subscribe, CancellationToken ct)
 {
-    co_await toggleSub(QStringLiteral("/artist/sub"), id, subscribe, QStringLiteral("歌手"),
+    co_await toggleSub(QStringLiteral("/artist/sub"), id, subscribe, QStringLiteral("关注歌手"),
         QStringLiteral("id"), ct);
 }
 
 Task<void> NeteaseSocialProvider::subscribeRadio(
     const QString& id, bool subscribe, CancellationToken ct)
 {
-    co_await toggleSub(QStringLiteral("/dj/sub"), id, subscribe, QStringLiteral("电台"),
+    co_await toggleSub(QStringLiteral("/dj/sub"), id, subscribe, QStringLiteral("订阅电台"),
         QStringLiteral("rid"), ct);
 }
 
@@ -275,7 +275,7 @@ Task<void> NeteaseSocialProvider::toggleSub(const QString& route, const QString&
                 {QStringLiteral("t"), subscribe ? QStringLiteral("1") : QStringLiteral("0")}},
             cookie, std::nullopt, QStringLiteral("POST"), true, ct); }()));
     requireWriteSucceeded(json,
-        (subscribe ? QStringLiteral("收藏") : QStringLiteral("取消收藏")) + action);
+        (subscribe ? QString() : QStringLiteral("取消")) + action);
     NeteaseProvider::shared().invalidateCache(QStringList{QStringLiteral("/album"),
         QStringLiteral("/artist"), QStringLiteral("/dj"), QStringLiteral("/user/playlist")});
     co_return;
@@ -587,7 +587,7 @@ Task<std::optional<Song>> NeteaseSocialProvider::dislikeDailyRecommend(
     const QJsonValue json = NeteaseProvider::parseJson(
         co_await ([&] { return NeteaseProvider::shared().request(QStringLiteral("/recommend/songs/dislike"),
             {{QStringLiteral("id"), songID}}, cookie, std::nullopt, QStringLiteral("POST"), true, ct); }()));
-    requireWriteSucceeded(json, QStringLiteral("反馈不喜欢"));
+    requireWriteSucceeded(json, QStringLiteral("标记不感兴趣"));
     NeteaseProvider::shared().invalidateCache(QStringLiteral("/recommend/songs"));
     const QJsonValue replacement = json::prop(json, "data");
     if (!json::hasValue(replacement)) co_return std::optional<Song>{};

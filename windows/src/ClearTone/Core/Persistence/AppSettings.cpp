@@ -85,24 +85,24 @@ QString displayName(CloseBehavior behavior)
 {
     switch (behavior) {
     case CloseBehavior::KeepPlaying:
-        return QStringLiteral("继续后台播放");
+        return QStringLiteral("继续在后台播放");
     case CloseBehavior::MinimizeToMenuBar:
-        return QStringLiteral("缩到菜单栏");
+        return QStringLiteral("收起到系统托盘");
     case CloseBehavior::Quit:
-        return QStringLiteral("退出应用");
+        return QStringLiteral("退出澄音");
     }
-    return QStringLiteral("退出应用");
+    return QStringLiteral("退出澄音");
 }
 
 QString help(CloseBehavior behavior)
 {
     switch (behavior) {
     case CloseBehavior::KeepPlaying:
-        return QStringLiteral("关闭窗口但继续在后台播放，菜单栏不出现图标");
+        return QStringLiteral("音乐继续播放，重新打开澄音即可恢复窗口");
     case CloseBehavior::MinimizeToMenuBar:
-        return QStringLiteral("关闭窗口并在菜单栏显示图标，从那里控制播放");
+        return QStringLiteral("音乐继续播放，可通过系统托盘图标控制");
     case CloseBehavior::Quit:
-        return QStringLiteral("关闭窗口即完全退出");
+        return QStringLiteral("停止播放并退出应用");
     }
     return QString();
 }
@@ -132,7 +132,7 @@ namespace spectrumMode {
 
 QString displayName(SpectrumMode mode)
 {
-    return mode == SpectrumMode::Ambient ? QStringLiteral("环境动画") : QStringLiteral("关闭");
+    return mode == SpectrumMode::Ambient ? QStringLiteral("动态背景") : QStringLiteral("关闭");
 }
 
 } // namespace spectrumMode

@@ -33,7 +33,7 @@ struct SongQualityMenu<Content: View>: View {
                 }
             }
             Divider()
-            Button("跟随全局设置（\(player.requestedQuality.rawValue)）") {
+            Button("跟随默认音质（\(player.requestedQuality.rawValue)）") {
                 player.setQualityOverride(nil, for: songID)
             }
             .disabled(player.qualityOverride(for: songID) == nil)

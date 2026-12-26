@@ -27,27 +27,27 @@ struct IOSSettingsView: View {
             }
             Section {
                 Picker("音质", selection: $store.settings.preferredQuality) {
-                    Text("自动（VIP 无损 / 非 VIP 极高）").tag(AudioQuality.QualityLevel.unknown)
+                    Text("自动").tag(AudioQuality.QualityLevel.unknown)
                     ForEach(AudioQuality.QualityLevel.allCases.filter { $0 != .unknown }, id: \.self) { Text($0.rawValue).tag($0) }
                 }
-                Toggle("启动时保留上次播放进度", isOn: $store.settings.resumePlaybackOnLaunch)
-            } header: { Text("播放") } footer: { Text("不会自动播放。点击播放后从上次的位置继续；关闭时从头播放。") }
+                Toggle("记住上次播放进度", isOn: $store.settings.resumePlaybackOnLaunch)
+            } header: { Text("播放") } footer: { Text("音质选「自动」时，VIP 账号使用无损，其他账号使用极高。\n开启「记住上次播放进度」后，重新打开会从上次停下的位置继续播放。") }
             Section {
-                Toggle("自动缓存完整歌曲", isOn: $cacheEnabled)
-                settingValue("音频缓存", cache.formattedTotalSize)
-                Button("清除音频缓存", role: .destructive) { confirmClear = true }
-            } header: { Text("缓存") } footer: { Text("自动缓存后可离线播放；最多保留 7 天，上限约 1.5 GB。试听歌曲不会缓存。") }
+                Toggle("自动缓存播放过的歌曲", isOn: $cacheEnabled)
+                settingValue("已使用", cache.formattedTotalSize)
+                Button("清除缓存", role: .destructive) { confirmClear = true }
+            } header: { Text("缓存") } footer: { Text("缓存的歌曲可离线播放，保留 7 天，最多占用约 1.5 GB。试听片段不会缓存。") }
             Section("关于澄音") {
                 settingValue("版本", appVersion)
-                Button(isCheckingUpdates ? "检查中…" : "检查更新") { checkForUpdates() }
+                Button(isCheckingUpdates ? "正在检查…" : "检查更新") { checkForUpdates() }
                     .disabled(isCheckingUpdates)
                 if let message = updateMessage {
                     Text(message).font(.footnote).foregroundStyle(.secondary)
                 }
                 if let url = updatePageURL {
-                    Link("打开发布页", destination: url)
+                    Link("前往下载", destination: url)
                 }
-                Text("网易云原生直连 · 本地文件播放\n支持 iPhone 与 iPad，iOS 17 及以上。").font(.footnote).foregroundStyle(.secondary)
+                Text("第三方网易云音乐客户端，与网易公司无关联。").font(.footnote).foregroundStyle(.secondary)
             }
         }
         .navigationTitle("设置")
@@ -56,10 +56,10 @@ struct IOSSettingsView: View {
         .confirmationDialog("退出网易云音乐账号？", isPresented: $confirmLogout, titleVisibility: .visible) {
             Button("退出登录", role: .destructive) { Task { await appState.performLogout() } }
         }
-        .confirmationDialog("清除已缓存的音频？", isPresented: $confirmClear, titleVisibility: .visible) {
+        .confirmationDialog("清除缓存？", isPresented: $confirmClear, titleVisibility: .visible) {
             Button("清除", role: .destructive) { cache.clearAll() }
         } message: {
-            Text("已缓存的歌曲将需要联网重新获取。本地导入的文件会保留。")
+            Text("再次播放这些歌曲时需要联网。导入的本地音乐不受影响。")
         }
     }
 
@@ -86,14 +86,14 @@ struct IOSSettingsView: View {
             do {
                 let release = try await ReleaseChecker.latestRelease()
                 guard ReleaseChecker.isNewer(release.version, than: appVersion) else {
-                    updateMessage = "已是最新版本（\(appVersion)）。"
+                    updateMessage = "已是最新版本。"
                     return
                 }
                 if let asset = ReleaseChecker.platformAsset(in: release) {
-                    updateMessage = "发现新版本 \(release.version)，可前往下载。"
+                    updateMessage = "发现新版本 \(release.version)。"
                     updatePageURL = asset.downloadURL
                 } else {
-                    updateMessage = "发现新版本 \(release.version)，但暂无 iOS 安装包。"
+                    updateMessage = "发现新版本 \(release.version)，暂时没有 iOS 安装包。"
                     updatePageURL = release.pageURL
                 }
             } catch {

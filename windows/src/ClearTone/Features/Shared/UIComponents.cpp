@@ -100,7 +100,8 @@ void ElidedLabel::setFullText(const QString& text)
 QSize ElidedLabel::sizeHint() const
 {
     const QFontMetrics metrics(font());
-    return QSize(metrics.horizontalAdvance(m_fullText), metrics.height());
+    // 多留 2px：取整误差会让刚好放得下的文字也被省略。
+    return QSize(metrics.horizontalAdvance(m_fullText) + 2, metrics.height());
 }
 
 QSize ElidedLabel::minimumSizeHint() const
@@ -275,6 +276,45 @@ QWidget* errorPanel(const QString& message, std::function<void()> retry)
     });
     layout->addWidget(button, 0, Qt::AlignHCenter);
     return container;
+}
+
+QWidget* emptyState(const QString& title, const QString& message, const QString& actionText,
+    std::function<void()> action)
+{
+    auto* container = new QFrame();
+    container->setObjectName(QStringLiteral("ctStatusPanel"));
+    container->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Maximum);
+    auto* layout = new QVBoxLayout(container);
+    layout->setContentsMargins(24, 32, 24, 32);
+    layout->setSpacing(CTSpacing::Sm);
+    layout->setAlignment(Qt::AlignCenter);
+    auto* heading = titleLabel(title, CTTypography::SectionTitle, true);
+    heading->setWordWrap(true);
+    heading->setAlignment(Qt::AlignCenter);
+    heading->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
+    layout->addWidget(heading);
+    if (!message.isEmpty()) {
+        auto* detail = secondaryLabel(message);
+        detail->setWordWrap(true);
+        detail->setAlignment(Qt::AlignCenter);
+        detail->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
+        layout->addWidget(detail);
+    }
+    if (!actionText.isEmpty()) {
+        auto* button = accentButton(actionText);
+        QObject::connect(button, &QPushButton::clicked, [action = std::move(action)] {
+            if (action) action();
+        });
+        layout->addSpacing(CTSpacing::Sm);
+        layout->addWidget(button, 0, Qt::AlignHCenter);
+    }
+    return container;
+}
+
+QWidget* loginRequired(const QString& title, const QString& message)
+{
+    return emptyState(title, message, L10n::Common::Login,
+        [] { AppState::shared().setIsLoginPresented(true); });
 }
 
 QFrame* separator()
@@ -862,7 +902,7 @@ void SongListView::showContextMenu(const QPoint& position)
     menu.addAction(QStringLiteral("下一首播放"), [song] {
         PlayerController::shared().insertNext(song);
     });
-    menu.addAction(QStringLiteral("添加到队列"), [song] {
+    menu.addAction(QStringLiteral("加入队列"), [song] {
         PlayerController::shared().appendToQueue(song);
     });
     if (song.source == SongSource::Netease && app.canPerformWrite()) {

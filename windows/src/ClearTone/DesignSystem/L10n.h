@@ -51,17 +51,17 @@ struct L10n {
         inline static const QString Unavailable = QStringLiteral("不可播放");
         inline static const QString PureMusic = QStringLiteral("纯音乐，请欣赏");
         inline static const QString NoLyrics = QStringLiteral("暂无歌词");
-        inline static const QString LoadingLyrics = QStringLiteral("正在获取歌词…");
+        inline static const QString LoadingLyrics = QStringLiteral("正在加载歌词…");
         inline static const QString BackToCurrent = QStringLiteral("回到当前歌词");
     };
 
     struct Login {
         inline static const QString Title = QStringLiteral("登录网易云音乐");
-        inline static const QString ScanPrompt = QStringLiteral("请使用网易云音乐 App 扫码登录");
+        inline static const QString ScanPrompt = QStringLiteral("打开网易云音乐 App，扫描上方二维码");
         inline static const QString WaitingScan = QStringLiteral("等待扫码");
-        inline static const QString Scanned = QStringLiteral("已扫码，请在手机上确认");
+        inline static const QString Scanned = QStringLiteral("扫码成功，请在手机上确认");
         inline static const QString Success = QStringLiteral("登录成功");
-        inline static const QString Expired = QStringLiteral("二维码已过期，正在自动更换…");
+        inline static const QString Expired = QStringLiteral("二维码已过期，正在刷新…");
         inline static const QString Failed = QStringLiteral("登录失败，请重试");
     };
 };

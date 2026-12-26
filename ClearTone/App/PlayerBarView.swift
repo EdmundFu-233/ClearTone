@@ -73,8 +73,8 @@ struct PlayerBarView: View {
                 .cornerRadius(CTRadius.small)
             }
             .buttonStyle(.plain)
-            .help("展开正在播放")
-            .accessibilityLabel("展开正在播放")
+            .help("打开正在播放")
+            .accessibilityLabel("打开正在播放")
 
             // 歌名/歌手
             VStack(alignment: .leading, spacing: 2) {
@@ -101,7 +101,7 @@ struct PlayerBarView: View {
                         .foregroundStyle(CTColors.textSecondary(for: colorScheme))
                 }
                 .buttonStyle(.plain)
-                .help("切换播放模式")
+                .help("播放模式：\(player.queue.mode.rawValue)")
                 .accessibilityLabel("切换播放模式")
                 .accessibilityValue(player.queue.mode.rawValue)
 
@@ -109,7 +109,7 @@ struct PlayerBarView: View {
                     Button(action: { player.previous() }) {
                         Image(systemName: "backward.fill").font(.title3)
                     }
-                    .buttonStyle(.borderless)
+                    .buttonStyle(.plain)
                     .disabled(!player.canGoPrevious)
                     .help(L10n.Common.previous)
                     .accessibilityLabel(player.canRestartCurrentSong ? "从头播放" : L10n.Common.previous)
@@ -128,7 +128,7 @@ struct PlayerBarView: View {
 
                 // 缓冲中：给一个明确提示，否则网络抖动时界面看起来像卡死
                 if player.playbackState.isBuffering {
-                    Text("缓冲中…")
+                    Text("正在缓冲…")
                         .font(CTTypography.caption)
                         .foregroundStyle(CTColors.textSecondary(for: colorScheme))
                         .fixedSize()
@@ -242,9 +242,9 @@ struct PlayerBarView: View {
                 .disabled(!appState.canPerformWrite || appState.isLikeWriteCoolingDown)
                 .opacity(appState.isLikeWriteCoolingDown ? 0.4 : 1)
                 .help(appState.isLikeWriteCoolingDown
-                      ? "网易云正在限流，请 \(appState.likeCooldownRemaining) 秒后再试（连点会更糟）"
-                      : (appState.isLiked(song.id) ? "取消收藏" : "收藏到喜欢的音乐"))
-                .accessibilityLabel(appState.isLiked(song.id) ? "取消收藏" : "收藏")
+                      ? "操作太频繁，请 \(appState.likeCooldownRemaining) 秒后再试"
+                      : (appState.isLiked(song.id) ? "取消喜欢" : "添加到喜欢的音乐"))
+                .accessibilityLabel(appState.isLiked(song.id) ? "取消喜欢" : "喜欢")
                 .fixedSize()
             }
 
@@ -292,14 +292,14 @@ struct PlayerBarView: View {
         if case .failed(_, let reason) = player.playbackState {
             Image(systemName: "exclamationmark.triangle.fill")
                 .foregroundStyle(.orange)
-                .help("播放失败：\(reason)\n点击播放按钮重试")
+                .help("播放失败：\(reason)\n点按播放按钮重试")
                 .accessibilityLabel("播放失败")
         } else if let info = player.playingSourceInfo, let song = player.currentSong {
             // 网易云歌曲时整块变成菜单：点这里给「这一首」点名音质（走网易源、跳过缓存）
             if song.source == .netease {
                 SongQualityMenu(
                     songID: song.id,
-                    help: info.detail + "\n\n点击为这首歌指定音质"
+                    help: info.detail + "\n\n点按可为这首歌单独选择音质"
                 ) { sourceChip(info: info, song: song) }
             } else {
                 sourceChip(info: info, song: song)

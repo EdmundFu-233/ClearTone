@@ -93,7 +93,7 @@ RadioDetailView::RadioDetailView(QWidget* parent)
     });
     root->addWidget(m_programList, 1);
 
-    m_loadMoreButton = ui::accentButton(QStringLiteral("加载更多节目"));
+    m_loadMoreButton = ui::accentButton(QStringLiteral("加载更多"));
     m_loadMoreButton->setVisible(false);
     connect(m_loadMoreButton, &QPushButton::clicked, this, [this] {
         const std::optional<QString> id = m_loadedStationID;
@@ -223,7 +223,7 @@ Task<void> RadioDetailView::loadProgramsAsync(QString id, int page, quint64 toke
         m_loadMoreButton->setVisible(hasMore);
         m_isLoadingMore = false;
         renderPrograms();
-        updateStatus(m_programs.isEmpty() ? QStringLiteral("暂无节目") : QString(), m_programs.isEmpty());
+        updateStatus(m_programs.isEmpty() ? QStringLiteral("还没有节目") : QString(), m_programs.isEmpty());
     } catch (const MusicException& error) {
         if (!*alive || token != m_loadToken) co_return;
         m_isLoadingMore = false;

@@ -76,6 +76,8 @@ QString applicationStyle()
         }
         QLineEdit:focus, QComboBox:focus, QDoubleSpinBox:focus, QTextEdit:focus { border-color: %4; }
         QComboBox { padding-right: 28px; min-height: 22px; }
+        QComboBox::drop-down { border: none; width: 28px; }
+        QComboBox::down-arrow { image: url(:/Assets/chevron-down.png); width: 12px; height: 12px; }
         QComboBox QAbstractItemView { background: %2; color: %1; selection-background-color: palette(highlight); selection-color: palette(highlighted-text); padding: 4px; }
         QCheckBox { spacing: 10px; min-height: 28px; }
         QScrollArea { border: none; background: transparent; }
@@ -92,7 +94,8 @@ QString applicationStyle()
         QMenu::item { padding: 8px 24px; border-radius: 5px; }
         QMenu::item:selected { background: palette(highlight); color: palette(highlighted-text); }
         QMenu::separator { height: 1px; background: %3; margin: 4px 8px; }
-        QFrame#ctStatusPanel, QFrame#ctErrorPanel { background: %2; border: 1px solid %3; border-radius: 12px; }
+        QFrame#ctStatusPanel { background: transparent; border: none; }
+        QFrame#ctPromptCard { background: %2; border: 1px solid %3; border-radius: 12px; }
         QFrame#ctCardButton { background: transparent; border: 1px solid transparent; border-radius: 12px; }
         QFrame#ctCardButton:hover { background: %2; border-color: %3; }
         QFrame#ctCardButton[highlighted="true"] { background: %6; border-color: %4; }

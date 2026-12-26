@@ -26,7 +26,7 @@ struct PlaybackUtilitiesMenu: View {
 
     private func menu(remaining: TimeInterval) -> some View {
         Menu {
-            Section("倍速") {
+            Section("播放速度") {
                 ForEach(PlayerController.availableRates, id: \.self) { rate in
                     Button {
                         player.setPlaybackRate(rate)
@@ -43,9 +43,9 @@ struct PlaybackUtilitiesMenu: View {
 
             Divider()
 
-            Section("睡眠定时器") {
+            Section("睡眠定时") {
                 if player.sleepTimerEndDate != nil {
-                    Button("取消（剩余 \(Self.remainingLabel(remaining))）") {
+                    Button("关闭定时（剩余 \(Self.remainingLabel(remaining))）") {
                         player.cancelSleepTimer()
                     }
                 }
@@ -57,6 +57,7 @@ struct PlaybackUtilitiesMenu: View {
             }
         } label: {
             // 有非默认状态时给出可见反馈
+            Group {
             if player.sleepTimerEndDate != nil {
                 HStack(spacing: 3) {
                     Image(systemName: "moon.zzz.fill")
@@ -71,24 +72,27 @@ struct PlaybackUtilitiesMenu: View {
             } else {
                 Image(systemName: "gauge.with.dots.needle.33percent")
             }
+            }
+            // 颜色要写在标签内：borderlessButton 样式的菜单会忽略外层颜色，一律用窗口强调色
+            .foregroundStyle(
+                (player.isRateAdjusted || player.sleepTimerEndDate != nil)
+                    ? CTColors.accent(for: colorScheme)
+                    : CTColors.textSecondary(for: colorScheme)
+            )
         }
-        .menuStyle(.borderlessButton)
+        .menuStyle(.button)
+        .buttonStyle(.plain)
         .menuIndicator(.hidden)
-        .foregroundStyle(
-            (player.isRateAdjusted || player.sleepTimerEndDate != nil)
-                ? CTColors.accent(for: colorScheme)
-                : CTColors.textSecondary(for: colorScheme)
-        )
         .frame(width: 44)
         .fixedSize()
-        .help("倍速与睡眠定时器")
-        .accessibilityLabel("倍速与睡眠定时器")
+        .help("播放速度与睡眠定时")
+        .accessibilityLabel("播放速度与睡眠定时")
         .accessibilityValue(player.sleepTimerEndDate == nil
             ? player.playbackRateLabel : "\(player.playbackRateLabel)，剩余 \(Self.remainingLabel(remaining))")
     }
 
     private func rateLabel(_ rate: Float) -> String {
-        abs(rate - 1.0) < 0.01 ? "正常 (1×)" : PlayerController.rateLabel(rate)
+        abs(rate - 1.0) < 0.01 ? "正常（1×）" : PlayerController.rateLabel(rate)
     }
 
     /// 「1 小时 5 分」/「12 分 30 秒」/「45 秒」

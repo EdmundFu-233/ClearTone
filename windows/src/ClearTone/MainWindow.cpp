@@ -259,7 +259,6 @@ void MainWindow::resetUiPointers()
     m_nowPlayingOverlay = nullptr;
     m_queueOverlay = nullptr;
     m_loginOverlay = nullptr;
-    m_nowPlayingTitle = nullptr;
 }
 
 void MainWindow::suspendUiToBackground()
@@ -484,7 +483,7 @@ QWidget* MainWindow::buildSidebar(QWidget* parent)
     m_accountAvatar->setObjectName(QStringLiteral("ctAccountAvatar"));
     m_accountAvatar->setFixedSize(38, 38);
     m_accountAvatar->setCornerRadius(19);
-    m_accountAvatar->setPlaceholderText(QStringLiteral("人"));
+    m_accountAvatar->setPlaceholderGlyph(QStringLiteral("\uE19E"));
     accountLayout->addWidget(m_accountAvatar, 0, Qt::AlignVCenter);
 
     auto* accountText = new QWidget(accountFrame);
@@ -497,7 +496,7 @@ QWidget* MainWindow::buildSidebar(QWidget* parent)
     m_accountName = new ui::ElidedLabel(QStringLiteral("未登录"), accountText);
     m_accountName->setStyleSheet(QStringLiteral("color: %1; font-weight: 600;")
                                      .arg(CTColors::textPrimary().name()));
-    m_accountHint = ui::secondaryElidedLabel(QStringLiteral("点击扫码登录"));
+    m_accountHint = ui::secondaryElidedLabel(QStringLiteral("点击登录"));
     m_accountHint->setObjectName(QStringLiteral("ctAccountHint"));
 
     accountTextLayout->addWidget(m_accountName);
@@ -790,20 +789,17 @@ void MainWindow::buildOverlays()
     collapse->setStyleSheet(QStringLiteral("QPushButton { font-family: lucide; font-size: 18px; color: #f0f3f8; background: transparent; border: none; }"));
     QObject::connect(collapse, &QPushButton::clicked, this,
         [] { AppState::shared().setIsNowPlayingExpanded(false); });
-    m_nowPlayingTitle = new ui::ElidedLabel(QString(), nowPlayingHeader);
-    m_nowPlayingTitle->setStyleSheet(QStringLiteral("color: %1; font-size: %2px; font-weight: 600;")
-                                         .arg(CTColors::DarkTextPrimary.name())
-                                         .arg(CTTypography::Body));
-    m_nowPlayingTitle->setMaximumWidth(420);
-    auto* nowPlayingHint = ui::secondaryLabel(QStringLiteral("正在播放"));
-    nowPlayingHint->setStyleSheet(QStringLiteral("color: #a8b3c5;"));
+    // 歌名在下方大字显示，这里只标明所在页面。
+    auto* nowPlayingHint = new QLabel(QStringLiteral("正在播放"), nowPlayingHeader);
+    nowPlayingHint->setStyleSheet(QStringLiteral("color: #a8b3c5; font-weight: 600;"));
     nowPlayingHeaderLayout->addWidget(collapse);
     collapse->setAccessibleName(QStringLiteral("关闭正在播放"));
     m_nowPlayingOverlay->setFocusProxy(collapse);
     nowPlayingHeaderLayout->addStretch(1);
-    nowPlayingHeaderLayout->addWidget(m_nowPlayingTitle);
-    nowPlayingHeaderLayout->addStretch(1);
     nowPlayingHeaderLayout->addWidget(nowPlayingHint);
+    nowPlayingHeaderLayout->addStretch(1);
+    // 与左侧收起按钮等宽，让标题居中。
+    nowPlayingHeaderLayout->addSpacing(collapse->sizeHint().width());
     nowPlayingLayout->addWidget(nowPlayingHeader);
     nowPlayingLayout->addWidget(PageFactory::resolveOverlay(OverlayKind::NowPlaying), 1);
     m_nowPlayingOverlay->hide();
@@ -1098,7 +1094,7 @@ void MainWindow::populateSleepMenu(QMenu* menu)
     }
     if (PlayerController::shared().sleepTimerRemaining() > 0) {
         menu->addSeparator();
-        menu->addAction(QStringLiteral("关闭定时器"), [] { PlayerController::shared().setSleepTimer(0); });
+        menu->addAction(QStringLiteral("关闭定时"), [] { PlayerController::shared().setSleepTimer(0); });
     }
 }
 
@@ -1147,7 +1143,7 @@ void MainWindow::populatePlaybackMenu(QMenu* menu)
     volume->addAction(player.isMuted() ? QStringLiteral("取消静音") : QStringLiteral("静音"), m_muteButton, &QPushButton::click);
     for (int percent : {0, 25, 50, 75, 100})
         volume->addAction(QStringLiteral("%1%").arg(percent), [this, percent] { m_volumeSlider->setValue(percent); });
-    volume->addAction(QStringLiteral("提高音量"), [this] { m_volumeSlider->setValue(m_volumeSlider->value() + 10); });
+    volume->addAction(QStringLiteral("调高音量"), [this] { m_volumeSlider->setValue(m_volumeSlider->value() + 10); });
     volume->addAction(QStringLiteral("降低音量"), [this] { m_volumeSlider->setValue(m_volumeSlider->value() - 10); });
     menu->addAction(m_likeButton->accessibleName(), m_likeButton, &QPushButton::click)->setEnabled(m_likeButton->isEnabled());
     menu->addAction(QStringLiteral("添加到歌单"), m_addToPlaylistButton, &QPushButton::click)
@@ -1279,7 +1275,7 @@ void MainWindow::syncPlaylists()
     }
     m_playlistButtons.clear();
     if (playlists.isEmpty()) {
-        auto* hint = ui::secondaryLabel(AppState::shared().isLoggedIn() ? QStringLiteral("还没有创建歌单") : QStringLiteral("登录后同步你的歌单"));
+        auto* hint = ui::secondaryLabel(AppState::shared().isLoggedIn() ? QStringLiteral("还没有创建歌单") : QStringLiteral("登录后显示你的歌单"));
         hint->setContentsMargins(12, 8, 0, 12);
         m_playlistLayout->addWidget(hint);
     }
@@ -1315,7 +1311,7 @@ void MainWindow::updateAccountArea()
 {
     const std::optional<AccountInfo> account = AppState::shared().account();
     m_accountName->setFullText(account ? account->nickname : L10n::Common::NotLoggedIn);
-    m_accountHint->setFullText(!account ? QStringLiteral("点击扫码登录")
+    m_accountHint->setFullText(!account ? QStringLiteral("点击登录")
                                     : (account->isVIP ? QStringLiteral("VIP 会员")
                                                       : QStringLiteral("已登录")));
     m_accountAvatar->setCoverURL(account ? account->avatarURL : std::nullopt, 76);
@@ -1444,7 +1440,6 @@ void MainWindow::updateBarSong()
     m_qualityButton->setText(label);
     m_qualityButton->setToolTip(source ? source->detail : L10n::Player::Quality);
     m_qualityButton->setAccessibleName(QStringLiteral("切换音质，%1").arg(source ? source->summary : label));
-    if (m_nowPlayingTitle != nullptr) m_nowPlayingTitle->setFullText(m_bar.title());
 }
 
 void MainWindow::updateBarTransport()

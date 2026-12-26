@@ -75,23 +75,18 @@ struct LoginView: View {
                 VStack(spacing: CTSpacing.sm) {
                     Text(statusText)
                         .font(CTTypography.body)
-                        .foregroundStyle(CTColors.textSecondary(for: colorScheme))
+                        .foregroundStyle(CTColors.textPrimary(for: colorScheme))
+                        .multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
                     if case .failed = status {
                         Button(L10n.Common.retry) { refreshQRCode() }
                             .buttonStyle(.bordered)
                     }
                 }
-
-                // 说明
-                Text(L10n.Login.scanPrompt)
-                    .font(CTTypography.caption)
-                    .foregroundStyle(CTColors.textSecondary(for: colorScheme))
-
-                Spacer()
                 }
             .padding(CTSpacing.xxl)
         }
-        .frame(width: 400, height: 600)
+        .frame(width: 400)
         .background(CTColors.background(for: colorScheme))
         .onAppear { refreshQRCode() }
         .onDisappear {
@@ -103,11 +98,11 @@ struct LoginView: View {
 
     private var statusText: String {
         switch status {
-        case .waitingScan: return L10n.Login.waitingScan
+        case .waitingScan: return qrImage == nil && errorMessage == nil ? "正在加载二维码…" : L10n.Login.scanPrompt
         case .scannedWaitingConfirm: return L10n.Login.scanned
         case .success: return L10n.Login.success
         case .expired: return L10n.Login.expired
-        case .failed(let msg): return "\(L10n.Login.failed): \(msg)"
+        case .failed(let msg): return "登录失败：\(msg)"
         }
     }
 
@@ -166,7 +161,7 @@ struct LoginView: View {
                         appState.didLogin(account: account)
                         dismiss()
                     } else {
-                        let message = loginSession.errorMessage ?? "账号验证失败，请刷新二维码后重试"
+                        let message = loginSession.errorMessage ?? "账号验证失败，请重新扫码"
                         self.status = .failed(message)
                         errorMessage = message
                     }

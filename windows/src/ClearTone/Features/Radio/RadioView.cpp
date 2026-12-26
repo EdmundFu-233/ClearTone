@@ -61,16 +61,15 @@ RadioView::RadioView(QWidget* parent)
 
     auto* titleStack = new QWidget(this);
     auto* titleLayout = new QVBoxLayout(titleStack);
-    titleLayout->setContentsMargins(CTSpacing::Xl, CTSpacing::Xl, CTSpacing::Xl, CTSpacing::Md);
+    titleLayout->setContentsMargins(CTSpacing::Xl, CTSpacing::Xl, CTSpacing::Xl, CTSpacing::Lg);
     titleLayout->setSpacing(CTSpacing::Xs);
     titleLayout->addWidget(ui::titleLabel(QStringLiteral("电台"), CTTypography::PageTitle, true));
-    m_subtitle = ui::secondaryLabel(QStringLiteral("主播的声音，长音频节目。"));
-    titleLayout->addWidget(m_subtitle);
+    titleLayout->addWidget(ui::secondaryLabel(QStringLiteral("播客、有声书与音乐节目")));
     root->addWidget(titleStack);
 
     auto* chipContent = new QWidget();
     m_chipLayout = new QHBoxLayout(chipContent);
-    m_chipLayout->setContentsMargins(0, 0, 0, 0);
+    m_chipLayout->setContentsMargins(CTSpacing::Xl, 0, CTSpacing::Xl, 0);
     m_chipLayout->setSpacing(CTSpacing::Sm);
     m_chipScroll = new QScrollArea(this);
     m_chipScroll->setWidgetResizable(true);
@@ -200,8 +199,6 @@ void RadioView::render()
 {
     if (!*m_alive) return;
     m_chipScroll->setVisible(!m_categories.isEmpty());
-    m_subtitle->setText(m_isLoading && m_radios.isEmpty() ? QStringLiteral("正在获取电台…")
-                                                          : QStringLiteral("主播的声音，长音频节目。"));
     renderList();
 }
 
@@ -243,7 +240,8 @@ void RadioView::renderList()
         return;
     }
     if (m_radios.isEmpty()) {
-        m_hostLayout->addWidget(ui::statusPanel(QStringLiteral("没有找到电台"), false));
+        m_hostLayout->addWidget(ui::emptyState(QStringLiteral("没有找到电台"),
+            QStringLiteral("换个分类试试")));
         return;
     }
 

@@ -70,7 +70,7 @@ bool AddToPlaylistDialog::checkSession()
     if (!app.canPerformWrite() || app.currentAccountGeneration() != m_accountGeneration) {
         m_confirm->setEnabled(false);
         m_picker->setEnabled(false);
-        showError(QStringLiteral("登录状态已变化，请关闭此窗口并重新登录后再试。"));
+        showError(QStringLiteral("账号已更改，请关闭此窗口后重试。"));
         return false;
     }
     return true;
@@ -95,7 +95,7 @@ Task<void> AddToPlaylistDialog::loadAsync(QPointer<AddToPlaylistDialog> self)
     self->m_picker->setEnabled(hasPlaylists);
     self->m_confirm->setEnabled(hasPlaylists);
     self->m_message->setVisible(!hasPlaylists);
-    if (!hasPlaylists) self->showError(QStringLiteral("暂无可添加的歌单，请先在「我的音乐」中创建歌单。"));
+    if (!hasPlaylists) self->showError(QStringLiteral("还没有创建歌单，可在「我的音乐」中新建。"));
 }
 
 Task<void> AddToPlaylistDialog::submitAsync(QPointer<AddToPlaylistDialog> self, Playlist playlist, Song song)

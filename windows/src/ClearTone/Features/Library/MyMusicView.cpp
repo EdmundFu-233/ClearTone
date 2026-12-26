@@ -65,7 +65,7 @@ public:
         m_box->setMaxLength(40);
         layout->addWidget(m_box);
 
-        m_private = new QCheckBox(QStringLiteral("隐私歌单（不公开显示）"), this);
+        m_private = new QCheckBox(QStringLiteral("设为隐私歌单（仅自己可见）"), this);
         m_private->setVisible(allowPrivate);
         layout->addWidget(m_private);
 
@@ -201,7 +201,7 @@ MyMusicView::MyMusicView(QWidget* parent)
     titleLayout->setContentsMargins(0, 0, 0, 0);
     titleLayout->setSpacing(CTSpacing::Xs);
     titleLayout->addWidget(ui::titleLabel(QStringLiteral("我的音乐"), CTTypography::PageTitle, true));
-    m_subtitle = ui::secondaryLabel(QStringLiteral("收藏的旋律，都在这里。"));
+    m_subtitle = ui::secondaryLabel(QStringLiteral("歌单、专辑、歌手与电台"));
     titleLayout->addWidget(m_subtitle);
 
     m_createButton = ui::accentButton(QStringLiteral("新建歌单"));
@@ -444,7 +444,7 @@ void MyMusicView::showRenameDialog(const Playlist& playlist)
 void MyMusicView::showDeleteDialog(const Playlist& playlist)
 {
     auto* dialog = new ConfirmDialog(QStringLiteral("删除歌单"),
-        QStringLiteral("确定要删除「%1」吗？此操作不可撤销。").arg(playlist.name),
+        QStringLiteral("「%1」将被永久删除，无法恢复。").arg(playlist.name),
         QStringLiteral("删除"), this);
     dialog->setAttribute(Qt::WA_DeleteOnClose);
     const QPointer<QDialog> guard(dialog);
@@ -462,7 +462,7 @@ void MyMusicView::render()
     m_createButton->setVisible(app.canPerformWrite());
     m_subtitle->setText(loggedIn
         ? QStringLiteral("%1 个歌单 · %2 首喜欢").arg(playlists.size()).arg(app.likedSongs().size())
-        : QStringLiteral("登录后同步网易云歌单"));
+        : QStringLiteral("歌单、专辑、歌手与电台"));
 
     while (QLayoutItem* item = m_bodyLayout->takeAt(0)) {
         if (QWidget* widget = item->widget()) widget->deleteLater();
@@ -487,7 +487,8 @@ void MyMusicView::render()
         return;
     }
     if (playlists.isEmpty() && app.userPlaylistsLoadError().isEmpty())
-        m_bodyLayout->addWidget(ui::statusPanel(QStringLiteral("还没有创建歌单"), false));
+        m_bodyLayout->addWidget(ui::emptyState(QStringLiteral("还没有创建歌单"),
+            QStringLiteral("点击「新建歌单」，整理你喜欢的歌曲")));
 
     QList<QWidget*> cards;
     cards.append(buildLikedCard());
@@ -506,24 +507,9 @@ void MyMusicView::render()
 
 QWidget* MyMusicView::buildLoginRequired()
 {
-    auto* panel = new QWidget();
-    auto* layout = new QVBoxLayout(panel);
-    layout->setContentsMargins(0, 60, 0, 60);
-    layout->setSpacing(CTSpacing::Md);
-    layout->setAlignment(Qt::AlignCenter);
-
-    const bool reLogin = AppState::shared().needsReLogin();
-    auto* hint = ui::secondaryLabel(reLogin ? QStringLiteral("登录状态已失效，请重新登录")
-                                            : QStringLiteral("登录后查看我的音乐"));
-    hint->setAlignment(Qt::AlignCenter);
-    layout->addWidget(hint, 0, Qt::AlignHCenter);
-
-    auto* login = ui::accentButton(QStringLiteral("去登录"));
-    connect(login, &QPushButton::clicked, this, [] {
-        AppState::shared().setIsLoginPresented(true);
-    });
-    layout->addWidget(login, 0, Qt::AlignHCenter);
-    return panel;
+    return ui::loginRequired(AppState::shared().needsReLogin() ? QStringLiteral("登录状态已过期")
+                                                     : QStringLiteral("登录后查看我的音乐"),
+        QStringLiteral("同步网易云音乐中的歌单、专辑、歌手和电台"));
 }
 
 QWidget* MyMusicView::buildLikedCard()
@@ -543,7 +529,7 @@ QWidget* MyMusicView::buildLikedCard()
                              .arg(CTRadius::Medium));
     layout->addWidget(cover, 0, Qt::AlignHCenter);
 
-    layout->addWidget(ui::titleLabel(QStringLiteral("我喜欢的音乐"), CTTypography::Body, true));
+    layout->addWidget(ui::titleLabel(QStringLiteral("喜欢的音乐"), CTTypography::Body, true));
     layout->addWidget(ui::secondaryLabel(
         QStringLiteral("%1 首").arg(AppState::shared().likedSongs().size())));
 
@@ -598,7 +584,7 @@ QWidget* MyMusicView::buildSubscriptionsSection()
     auto* layout = new QVBoxLayout(section);
     layout->setContentsMargins(0, 0, 0, 0);
     layout->setSpacing(CTSpacing::Lg);
-    layout->addWidget(ui::titleLabel(QStringLiteral("我的收藏"), CTTypography::SectionTitle, true));
+    layout->addWidget(ui::titleLabel(QStringLiteral("收藏与关注"), CTTypography::SectionTitle, true));
 
     const bool empty
         = m_subArtists.isEmpty() && m_subAlbums.isEmpty() && m_subRadios.isEmpty();
@@ -611,7 +597,8 @@ QWidget* MyMusicView::buildSubscriptionsSection()
             layout->addWidget(ui::errorPanel(*m_subscriptionsError,
                 [this] { detach(loadSubscriptionsAsync(m_loadToken)); }));
         } else {
-            layout->addWidget(ui::statusPanel(QStringLiteral("暂无收藏"), false));
+            layout->addWidget(ui::emptyState(QStringLiteral("暂无收藏"),
+            QStringLiteral("收藏的专辑、关注的歌手和订阅的电台会显示在这里")));
         }
         return section;
     }

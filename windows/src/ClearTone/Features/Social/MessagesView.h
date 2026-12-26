@@ -10,6 +10,7 @@
 #include <memory>
 #include <optional>
 
+class QPushButton;
 class QVBoxLayout;
 
 namespace ct {
@@ -84,6 +85,7 @@ private:
     int m_appObserver = 0;
     int m_contextObserver = 0;
 
+    QPushButton* m_refreshButton = nullptr;
     QWidget* m_tabsHost = nullptr;
     QVBoxLayout* m_tabsLayout = nullptr;
     QWidget* m_contentHost = nullptr;

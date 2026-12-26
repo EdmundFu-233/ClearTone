@@ -61,7 +61,7 @@ struct IOSNowPlayingView: View {
                             Button { showQueue = true } label: { Label("播放队列", systemImage: "music.note.list") }
                         }.padding(.horizontal).frame(maxWidth: .infinity, minHeight: geometry.size.height)
                     } else {
-                        ContentUnavailableView("还没有正在播放的歌曲", systemImage: "music.note", description: Text("到发现或资料库，选一首喜欢的音乐"))
+                        ContentUnavailableView("未在播放", systemImage: "music.note", description: Text("从「发现」或「资料库」选一首歌开始播放"))
                             .frame(minHeight: geometry.size.height)
                     }
                 }
@@ -249,7 +249,7 @@ struct IOSNowPlayingView: View {
             }
             Menu("睡眠定时") {
                 ForEach([15, 30, 45, 60], id: \.self) { minutes in Button("\(minutes) 分钟") { player.setSleepTimer(minutes: Double(minutes)) } }
-                Button("关闭定时器") { player.setSleepTimer(minutes: 0) }
+                Button("关闭定时") { player.setSleepTimer(minutes: 0) }
             }
         } label: { Image(systemName: "ellipsis").frame(width: 44, height: 44) }.accessibilityLabel("播放速度与睡眠定时")
     }
@@ -307,13 +307,13 @@ private struct IOSLyricsPane: View {
         let currentID = activeID
         Group {
             if lyrics.isLoading {
-                ProgressView("正在获取歌词…")
+                ProgressView("正在加载歌词…")
             } else if let error = lyrics.errorMessage {
                 IOSFailure(message: error, retry: retry)
             } else if lyrics.lines.isEmpty {
                 VStack(spacing: 12) {
                     Image(systemName: lyrics.isPureMusic ? "waveform" : "text.quote").font(.largeTitle)
-                    Text(lyrics.isPureMusic ? "纯音乐" : "暂无歌词").font(.headline)
+                    Text(lyrics.isPureMusic ? "纯音乐，请欣赏" : "暂无歌词").font(.headline)
                 }.foregroundStyle(.secondary)
             } else {
                 ScrollViewReader { proxy in
@@ -354,7 +354,7 @@ private struct IOSLyricsPane: View {
                                 if let id = currentID ?? lyrics.lines.first?.id {
                                     withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.3)) { proxy.scrollTo(id, anchor: .center) }
                                 }
-                            } label: { Label("回到当前", systemImage: "arrow.uturn.backward").font(.caption.weight(.semibold)) }
+                            } label: { Label("回到当前歌词", systemImage: "arrow.uturn.backward").font(.caption.weight(.semibold)) }
                                 .buttonStyle(.borderedProminent).padding(12)
                         }
                     }
@@ -438,7 +438,7 @@ struct IOSQueueView: View {
                 }
                 .overlay {
                     if player.queue.isEmpty {
-                        ContentUnavailableView("队列为空", systemImage: "music.note.list")
+                        ContentUnavailableView("播放队列为空", systemImage: "music.note.list")
                     } else if rows.isEmpty {
                         ContentUnavailableView("没有匹配的歌曲", systemImage: "magnifyingglass")
                     }
@@ -480,9 +480,9 @@ struct IOSQueueView: View {
                     }.disabled(player.queue.isEmpty || filtering)
                 }
             }
-            .confirmationDialog("清空队列并停止播放？", isPresented: $clearing,
+            .confirmationDialog("清空播放队列？", isPresented: $clearing,
                                 titleVisibility: .visible, presenting: clearSnapshot) { snapshot in
-                Button("清空 \(snapshot.count) 首歌曲", role: .destructive) {
+                Button("清空 \(snapshot.count) 首并停止播放", role: .destructive) {
                     player.clearQueue(ifMatching: snapshot)
                 }
             }

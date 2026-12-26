@@ -95,15 +95,20 @@ LoginView::LoginView(QWidget* parent)
     qrLayout->addWidget(m_spinner, 0, 0, Qt::AlignCenter);
     layout->addWidget(qrFrame, 0, Qt::AlignHCenter);
 
-    m_statusText = ui::secondaryLabel(L10n::Login::WaitingScan);
+    m_statusText = ui::titleLabel(QString(), CTTypography::Body, true);
     m_statusText->setWordWrap(true);
     m_statusText->setAlignment(Qt::AlignCenter);
     layout->addWidget(m_statusText);
 
+    m_promptText = ui::secondaryLabel(L10n::Login::ScanPrompt);
+    m_promptText->setWordWrap(true);
+    m_promptText->setAlignment(Qt::AlignCenter);
+    layout->addWidget(m_promptText);
+
     m_errorText = new QLabel(this);
     m_errorText->setWordWrap(true);
     m_errorText->setAlignment(Qt::AlignCenter);
-    m_errorText->setStyleSheet(QStringLiteral("color: %1;").arg(CTColors::accent().name()));
+    m_errorText->setStyleSheet(QStringLiteral("color: %1;").arg(CTColors::textSecondary().name()));
     m_errorText->hide();
     layout->addWidget(m_errorText);
 
@@ -112,10 +117,6 @@ LoginView::LoginView(QWidget* parent)
     layout->addWidget(m_retryButton, 0, Qt::AlignHCenter);
     connect(m_retryButton, &QPushButton::clicked, this, [this] { beginLogin(); });
 
-    auto* prompt = ui::secondaryLabel(L10n::Login::ScanPrompt);
-    prompt->setWordWrap(true);
-    prompt->setAlignment(Qt::AlignCenter);
-    layout->addWidget(prompt);
     layout->addStretch(1);
 
     m_lastPresented = AppState::shared().isLoginPresented();
@@ -161,7 +162,8 @@ void LoginView::beginLogin()
     m_errorText->hide();
     m_retryButton->hide();
     m_spinner->show();
-    m_statusText->setText(L10n::Login::WaitingScan);
+    m_statusText->setText(QStringLiteral("正在加载二维码…"));
+    m_promptText->show();
     setQRCode(QImage());
     detach(runAsync(cts->token(), generation));
 }
@@ -188,7 +190,7 @@ Task<void> LoginView::runAsync(CancellationToken ct, int generation)
             if (!*alive || ct.isCancellationRequested() || generation != m_generation) co_return;
 
             if (image.isNull()) {
-                showError(QStringLiteral("二维码加载失败"));
+                showError(QStringLiteral("无法加载二维码，请重试"));
                 co_return;
             }
 
@@ -247,7 +249,7 @@ Task<bool> LoginView::pollAsync(QString key, CancellationToken ct, int generatio
             m_statusText->setText(L10n::Login::Expired);
             co_return false;
         case QRLoginStatus::Kind::Failed:
-            showError(QStringLiteral("%1: %2").arg(L10n::Login::Failed, status.reason));
+            showError(status.reason);
             co_return true;
         }
 
@@ -270,14 +272,12 @@ Task<bool> LoginView::completeLoginAsync(QString cookie, CancellationToken ct, i
         account = co_await NeteaseProvider::shared().fetchAccountInfo(normalized, ct);
     } catch (const MusicException& error) {
         if (*alive && !error.isCancelled() && generation == m_generation && !ct.isCancellationRequested()) {
-            showError(QStringLiteral("%1: %2").arg(L10n::Login::Failed, error.userFacingMessage()));
+            showError(error.userFacingMessage());
         }
         co_return true;
     } catch (const std::exception& error) {
         if (*alive && generation == m_generation && !ct.isCancellationRequested()) {
-            showError(QStringLiteral("%1: %2")
-                          .arg(L10n::Login::Failed,
-                              MusicException::unknown(QString::fromUtf8(error.what())).userFacingMessage()));
+            showError(MusicException::unknown(QString::fromUtf8(error.what())).userFacingMessage());
         }
         co_return true;
     }
@@ -285,7 +285,7 @@ Task<bool> LoginView::completeLoginAsync(QString cookie, CancellationToken ct, i
     if (!*alive || generation != m_generation || ct.isCancellationRequested()) co_return true;
 
     if (!account.has_value()) {
-        showError(L10n::Login::Failed);
+        showError(QStringLiteral("账号验证失败，请重新扫码"));
         co_return true;
     }
 
@@ -311,6 +311,9 @@ Task<bool> LoginView::completeLoginAsync(QString cookie, CancellationToken ct, i
 
 void LoginView::showError(const QString& message)
 {
+    // 出错后不再显示「等待扫码」和扫码说明，否则与错误互相矛盾。
+    m_statusText->setText(QStringLiteral("登录失败"));
+    m_promptText->hide();
     m_errorText->setText(message);
     m_errorText->show();
     m_retryButton->show();

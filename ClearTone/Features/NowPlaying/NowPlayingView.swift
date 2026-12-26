@@ -137,7 +137,7 @@ struct NowPlayingView: View {
     private var songInformation: some View {
         VStack(alignment: .leading, spacing: 9) {
             HStack(alignment: .top, spacing: 12) {
-                Text(player.currentSong?.title ?? "选择一首音乐")
+                Text(player.currentSong?.title ?? "未在播放")
                     .font(.system(size: 25, weight: .bold))
                     .lineLimit(3).fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -151,11 +151,11 @@ struct NowPlayingView: View {
                     }
                     .buttonStyle(.plain)
                     .disabled(!appState.canPerformWrite || appState.isLikeWriteCoolingDown)
-                    .accessibilityLabel(appState.isLiked(song.id) ? "取消收藏" : "收藏")
-                    .help(appState.isLoggedIn ? "收藏到喜欢的音乐" : "登录后收藏歌曲")
+                    .accessibilityLabel(appState.isLiked(song.id) ? "取消喜欢" : "喜欢")
+                    .help(appState.isLoggedIn ? "添加到喜欢的音乐" : "登录后可添加到喜欢的音乐")
                 }
             }
-            Text(player.currentSong?.artistNames ?? "让音乐陪你一会儿")
+            Text(player.currentSong?.artistNames ?? "选一首歌开始播放")
                 .font(.system(size: 15)).foregroundStyle(.white.opacity(0.75)).lineLimit(2)
             if let info = player.playingSourceInfo, let song = player.currentSong {
                 let label = Label(info.summary, systemImage: info.isFromCache ? "internaldrive" : "waveform")
@@ -392,7 +392,7 @@ struct LyricLineView: View {
         .accessibilityLabel(line.text)
         .accessibilityValue(isCurrent ? "当前歌词" : "")
         .accessibilityHint("跳转到 \(PlaybackPresentation.timeLabel(line.time))")
-        .help("点击跳转到 \(PlaybackPresentation.timeLabel(line.time))")
+        .help("跳转到 \(PlaybackPresentation.timeLabel(line.time))")
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.25), value: isCurrent)
     }
 }

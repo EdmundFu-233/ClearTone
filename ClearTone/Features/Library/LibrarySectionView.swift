@@ -43,11 +43,11 @@ struct LibrarySectionView: View {
     }
 
     private var emptyMessage: String {
-        guard appState.canPerformWrite else { return "登录后查看你的\(section.title)收藏" }
+        guard appState.canPerformWrite else { return "登录后查看你的\(section.title)" }
         switch section {
-        case .albums: return "在专辑页点「收藏专辑」就会出现在这里"
-        case .artists: return "在歌手页点「关注歌手」就会出现在这里"
-        case .radios: return "在电台页点「收藏电台」就会出现在这里"
+        case .albums: return "收藏的专辑会显示在这里"
+        case .artists: return "关注的歌手会显示在这里"
+        case .radios: return "订阅的电台会显示在这里"
         }
     }
 
@@ -83,7 +83,7 @@ struct LibrarySectionView: View {
                         appState.openRadio(radio.id)
                     }
                     .contextMenu {
-                        Button("取消收藏", role: .destructive) {
+                        Button("取消订阅", role: .destructive) {
                             Task { await store.unsubscribe(.radio(radio.id), name: radio.name) }
                         }
                     }

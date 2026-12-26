@@ -108,9 +108,9 @@ struct CTPageHeader: View {
     var body: some View {
         HStack(spacing: CTSpacing.lg) {
             Image(systemName: icon)
-                .font(.system(size: 25, weight: .medium))
+                .font(.system(size: 22, weight: .medium))
                 .foregroundStyle(CTColors.accent(for: colorScheme))
-                .frame(width: 58, height: 58)
+                .frame(width: 52, height: 52)
                 .background(CTColors.accentSubtle(for: colorScheme), in: RoundedRectangle(cornerRadius: CTRadius.large))
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: CTSpacing.xs) {
@@ -124,6 +124,68 @@ struct CTPageHeader: View {
             }
             Spacer(minLength: 0)
         }
+    }
+}
+
+/// 分类筛选用的胶囊按钮。电台分类与歌单广场共用，选中态保持一致。
+struct CTFilterChip: View {
+    let title: String
+    let isSelected: Bool
+    let action: () -> Void
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var isHovering = false
+
+    var body: some View {
+        Button(action: action) {
+            Text(title)
+                .font(isSelected ? CTTypography.captionMedium : CTTypography.caption)
+                .foregroundStyle(isSelected ? CTColors.accent(for: colorScheme) : CTColors.textPrimary(for: colorScheme))
+                .padding(.horizontal, CTSpacing.md)
+                .frame(height: 28)
+                .background(background, in: Capsule())
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .onHover { isHovering = $0 }
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+    }
+
+    private var background: Color {
+        if isSelected { return CTColors.accentSubtle(for: colorScheme) }
+        return isHovering ? CTColors.overlay(for: colorScheme) : CTColors.panel(for: colorScheme)
+    }
+}
+
+/// 自动换行的横向排列。分类不多时直接铺开，省掉只能靠滚动条拖动的横向滚动区。
+struct CTFlowLayout: Layout {
+    var spacing: CGFloat = CTSpacing.sm
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        arrange(width: proposal.width ?? .infinity, subviews: subviews).size
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        for (subview, origin) in zip(subviews, arrange(width: bounds.width, subviews: subviews).origins) {
+            subview.place(at: CGPoint(x: bounds.minX + origin.x, y: bounds.minY + origin.y), proposal: .unspecified)
+        }
+    }
+
+    private func arrange(width: CGFloat, subviews: Subviews) -> (origins: [CGPoint], size: CGSize) {
+        var origins: [CGPoint] = []
+        var x: CGFloat = 0, y: CGFloat = 0, rowHeight: CGFloat = 0, widest: CGFloat = 0
+        for subview in subviews {
+            let size = subview.sizeThatFits(.unspecified)
+            if x > 0, x + size.width > width {
+                x = 0
+                y += rowHeight + spacing
+                rowHeight = 0
+            }
+            origins.append(CGPoint(x: x, y: y))
+            widest = max(widest, x + size.width)
+            x += size.width + spacing
+            rowHeight = max(rowHeight, size.height)
+        }
+        return (origins, CGSize(width: widest, height: y + rowHeight))
     }
 }
 
@@ -196,6 +258,16 @@ private struct CTGlassSurface: ViewModifier {
 }
 
 extension View {
+    /// 页面级分段控件：不显示左侧说明文字（VoiceOver 仍能读到），与标题左对齐。
+    func ctPageTabs() -> some View {
+        pickerStyle(.segmented)
+            .labelsHidden()
+            .fixedSize()
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, CTSpacing.xl)
+            .padding(.bottom, CTSpacing.md)
+    }
+
     func ctGlassSurface(radius: CGFloat = 16) -> some View {
         modifier(CTGlassSurface(radius: radius))
     }

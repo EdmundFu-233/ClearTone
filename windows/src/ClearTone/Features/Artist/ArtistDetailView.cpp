@@ -500,7 +500,8 @@ void ArtistDetailView::render()
         } else if (m_session.profileError().has_value()) {
             showStatus(ui::errorPanel(*m_session.profileError(), [this] { load(); }));
         } else {
-            showStatus(ui::statusPanel(QStringLiteral("暂无内容"), false));
+            showStatus(ui::emptyState(QStringLiteral("找不到这位歌手"),
+            QStringLiteral("内容可能已下架")));
         }
         return;
     }
@@ -646,9 +647,9 @@ QString ArtistDetailView::tabName(ArtistTab tab) const
     case ArtistTab::MVs:
         return QStringLiteral("MV");
     case ArtistTab::About:
-        return QStringLiteral("歌手详情");
+        return QStringLiteral("关于");
     }
-    return QStringLiteral("歌手详情");
+    return QStringLiteral("关于");
 }
 
 void ArtistDetailView::renderTabs()
@@ -710,7 +711,8 @@ void ArtistDetailView::renderHot()
         return;
     }
     if (m_session.hotSongs().isEmpty()) {
-        showContent(ui::statusPanel(QStringLiteral("暂无内容"), false));
+        showContent(ui::emptyState(QStringLiteral("暂无歌曲"),
+            QStringLiteral("这位歌手还没有可播放的歌曲")));
         return;
     }
     updateSongList(m_hotList, m_session.hotSongs());
@@ -726,7 +728,8 @@ void ArtistDetailView::renderSongs()
         } else if (m_session.isLoadingSongs()) {
             showContent(ui::statusPanel(L10n::Common::Loading, true));
         } else {
-            showContent(ui::statusPanel(QStringLiteral("暂无内容"), false));
+            showContent(ui::emptyState(QStringLiteral("暂无歌曲"),
+            QStringLiteral("这位歌手还没有可播放的歌曲")));
         }
         return;
     }
@@ -749,7 +752,8 @@ void ArtistDetailView::renderAlbums()
         } else if (m_session.isLoadingAlbums()) {
             showContent(ui::statusPanel(L10n::Common::Loading, true));
         } else {
-            showContent(ui::statusPanel(QStringLiteral("暂无内容"), false));
+            showContent(ui::emptyState(QStringLiteral("暂无专辑"),
+            QStringLiteral("这位歌手还没有发行专辑")));
         }
         return;
     }
@@ -771,7 +775,8 @@ void ArtistDetailView::renderMVs()
         } else if (m_session.isLoadingMVs()) {
             showContent(ui::statusPanel(L10n::Common::Loading, true));
         } else {
-            showContent(ui::statusPanel(QStringLiteral("暂无内容"), false));
+            showContent(ui::emptyState(QStringLiteral("暂无 MV"),
+            QStringLiteral("这位歌手还没有发布 MV")));
         }
         return;
     }
@@ -805,7 +810,8 @@ void ArtistDetailView::renderAbout()
         m_aboutLayout->addWidget(ui::errorPanel(*m_session.introError(),
             [this] { detach(loadTabAsync(ArtistTab::About)); }));
     } else {
-        m_aboutLayout->addWidget(ui::statusPanel(QStringLiteral("暂无内容"), false));
+        m_aboutLayout->addWidget(ui::emptyState(QStringLiteral("暂无介绍"),
+            QStringLiteral("还没有这位歌手的资料")));
     }
 
     if (!m_session.similarArtists().isEmpty()) {
@@ -1026,7 +1032,8 @@ void ArtistDetailView::populateIntroDialog()
         m_introDialogLayout->addWidget(ui::errorPanel(*m_session.introError(),
             [this] { detach(loadIntroForDialogAsync()); }));
     } else {
-        m_introDialogLayout->addWidget(ui::statusPanel(QStringLiteral("暂无内容"), false));
+        m_introDialogLayout->addWidget(ui::emptyState(QStringLiteral("暂无介绍"),
+            QStringLiteral("还没有这位歌手的资料")));
     }
 }
 

@@ -153,8 +153,8 @@ final class SessionExpiryGuardTests: XCTestCase {
     /// 早期 301 会被翻译成「登录状态已过期，请重新登录」——
     /// 这句话本身就是误导：会话是好的，是接口在拒绝。
     func testRiskRejectionMessageDoesNotTellUserToRelogin() {
-        let error = MusicError.apiError(code: 301, message: "网易云拒绝了这次请求（可能被风控），稍后重试")
+        let error = MusicError.apiError(code: 301, message: "网易云暂时拒绝了请求，请稍后重试")
         XCTAssertFalse(error.userFacingMessage.contains("重新登录"))
-        XCTAssertTrue(error.userFacingMessage.contains("风控"))
+        XCTAssertTrue(error.userFacingMessage.contains("拒绝"))
     }
 }

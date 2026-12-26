@@ -45,8 +45,8 @@ final class LikeWriteThrottleTests: XCTestCase {
             "code": 524, "message": "当前环境异常，已取消喜欢",
         ])
         XCTAssertTrue(message.contains("当前环境异常"), "要保留服务端原文")
-        XCTAssertTrue(message.contains("限流"), "要说清这是限流而不是 App 坏了")
-        XCTAssertTrue(message.contains("连点"), "必须明确劝阻连点")
+        XCTAssertTrue(message.contains("暂时限制"), "要说清是网易云在限制，而不是 App 坏了")
+        XCTAssertTrue(message.contains("不要重复点按"), "必须明确劝阻连点")
     }
 
     func testThrottleMessageMentionsTheSameCooldownTheStateUses() throws {

@@ -103,7 +103,7 @@ Song buildSong(const QString& path, const ParsedMetadata& parsed)
     QString title = parsed.title.trimmed();
     if (title.isEmpty()) title = QFileInfo(path).completeBaseName();
     QString artistName = parsed.artist.trimmed();
-    if (artistName.isEmpty()) artistName = QStringLiteral("未知艺术家");
+    if (artistName.isEmpty()) artistName = QStringLiteral("未知歌手");
     QString albumName = parsed.album.trimmed();
     if (albumName.isEmpty()) albumName = QStringLiteral("未知专辑");
 

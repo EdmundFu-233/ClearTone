@@ -22,7 +22,7 @@ struct TopListView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            CTPageHeader(title: "排行榜", subtitle: "看看大家都在听什么。", icon: "list.number")
+            CTPageHeader(title: "排行榜", subtitle: "官方榜单、新歌与热门歌单", icon: "list.number")
                 .padding(CTSpacing.xl)
 
             Picker("分类", selection: $tab) {
@@ -30,9 +30,7 @@ struct TopListView: View {
                     Text(item.rawValue).tag(item)
                 }
             }
-            .pickerStyle(.segmented)
-            .padding(.horizontal, CTSpacing.xl)
-            .padding(.bottom, CTSpacing.md)
+            .ctPageTabs()
             .onChange(of: tab) { _, newValue in
                 Task { await load(for: newValue) }
             }
@@ -56,12 +54,12 @@ struct TopListView: View {
     private var chartsTab: some View {
         VStack(spacing: 0) {
             if store.isLoadingLists {
-                ProgressView("加载中...")
+                ProgressView("加载中…")
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if let error = store.listsError {
                 ErrorView(message: error) { Task { await store.loadLists() } }
             } else if store.lists.isEmpty {
-                EmptyStateView(icon: "list.number", title: "排行榜", message: "暂无榜单数据")
+                EmptyStateView(icon: "list.number", title: "暂无榜单", message: "请稍后再试")
             } else {
                 HStack(spacing: 0) {
                     listSidebar
@@ -114,15 +112,16 @@ struct TopListView: View {
                     .accessibilityLabel("查看榜单：\(list.name)")
                 }
             }
-            .padding(CTSpacing.md)
+            .padding(.horizontal, CTSpacing.lg)
+            .padding(.bottom, CTSpacing.lg)
         }
-        .frame(width: 240)
+        .frame(width: 248)
     }
 
     @ViewBuilder
     private var trackPane: some View {
         if store.isLoadingTracks {
-            ProgressView("加载中...")
+            ProgressView("加载中…")
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else if let error = store.tracksError {
             ErrorView(message: error) {
@@ -132,7 +131,7 @@ struct TopListView: View {
                 }
             }
         } else if store.tracks.isEmpty {
-            EmptyStateView(icon: "list.number", title: "榜单", message: "选择左侧榜单查看曲目")
+            EmptyStateView(icon: "list.number", title: "选择一个榜单", message: "歌曲会显示在这里")
         } else {
             VStack(spacing: 0) {
                 HStack {
@@ -177,7 +176,8 @@ struct TopListView: View {
                     }
                 }
                 .pickerStyle(.segmented)
-                .frame(maxWidth: 420)
+                .labelsHidden()
+                .fixedSize()
 
                 Spacer()
 
@@ -194,10 +194,10 @@ struct TopListView: View {
             .padding(.bottom, CTSpacing.md)
 
             if store.isLoadingNewSongs {
-                ProgressView("加载中...")
+                ProgressView("加载中…")
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if store.newSongs.isEmpty {
-                EmptyStateView(icon: "music.note.list", title: "新歌速递", message: "暂无数据，稍后再试")
+                EmptyStateView(icon: "music.note.list", title: "暂无新歌", message: "换个地区，或稍后再试")
             } else {
                 List(store.newSongs) { song in
                     SongRowView(song: song) {
@@ -235,7 +235,8 @@ struct TopListView: View {
                     }
                 }
                 .pickerStyle(.segmented)
-                .frame(maxWidth: 200)
+                .labelsHidden()
+                .fixedSize()
                 .onChange(of: store.playlistOrder) { _, _ in
                     Task { await store.loadHotPlaylists(reset: true) }
                 }
@@ -245,10 +246,10 @@ struct TopListView: View {
             .padding(.bottom, CTSpacing.sm)
 
             if store.isLoadingPlaylists && store.hotPlaylists.isEmpty {
-                ProgressView("加载中...")
+                ProgressView("加载中…")
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if store.hotPlaylists.isEmpty {
-                EmptyStateView(icon: "music.note.list", title: "歌单广场", message: "换个分类试试")
+                EmptyStateView(icon: "music.note.list", title: "这个分类下没有歌单", message: "换个分类试试")
             } else {
                 InfiniteScrollGrid(
                     items: store.hotPlaylists,
@@ -267,19 +268,10 @@ struct TopListView: View {
 
     private func categoryChip(title: String, value: String?) -> some View {
         let isSelected = store.selectedCategory == value
-        return Button(title) {
+        return CTFilterChip(title: title, isSelected: isSelected) {
             store.selectedCategory = value
             Task { await store.loadHotPlaylists(reset: true) }
         }
-        .buttonStyle(.plain)
-        .font(CTTypography.caption)
-        .padding(.horizontal, CTSpacing.md)
-        .padding(.vertical, CTSpacing.xs)
-        .background(
-            isSelected ? CTColors.accent(for: colorScheme) : CTColors.panel(for: colorScheme)
-        )
-        .foregroundStyle(isSelected ? .white : CTColors.textSecondary(for: colorScheme))
-        .clipShape(Capsule())
     }
 
     // MARK: - 加载
@@ -288,6 +280,10 @@ struct TopListView: View {
         switch tab {
         case .charts:
             await store.loadLists()
+            // 直接展示第一个榜单，不让右侧空着等用户点
+            if store.loadedListID == nil, store.tracks.isEmpty, !store.isLoadingTracks, let first = store.lists.first {
+                await store.loadTracks(for: first)
+            }
         case .newSongs:
             await store.loadNewSongs()
         case .square:

@@ -204,6 +204,15 @@ public enum SubscribeTarget: Hashable, Sendable {
         }
     }
 
+    /// 界面上的动作说法：歌单 / 专辑「收藏」，歌手「关注」，电台「订阅」。
+    public var actionVerb: String {
+        switch self {
+        case .playlist, .album: return "收藏"
+        case .artist: return "关注"
+        case .radio: return "订阅"
+        }
+    }
+
     /// `fetchUserCounts` 返回的计数字典键（与 `displayName` 不同）。
     /// 上游没有专辑计数，`.album` 返回 nil。
     public var countKey: String? {

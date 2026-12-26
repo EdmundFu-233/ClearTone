@@ -147,20 +147,20 @@ extension NeteaseProvider: MusicSocialProvider {
 
     public func subscribeAlbum(id: String, subscribe: Bool) async throws {
         try await toggleSub(
-            route: "/album/sub", id: id, subscribe: subscribe, action: "专辑"
+            route: "/album/sub", id: id, subscribe: subscribe, action: "收藏专辑"
         )
     }
 
     public func subscribeArtist(id: String, subscribe: Bool) async throws {
         try await toggleSub(
-            route: "/artist/sub", id: id, subscribe: subscribe, action: "歌手"
+            route: "/artist/sub", id: id, subscribe: subscribe, action: "关注歌手"
         )
     }
 
     public func subscribeRadio(id: String, subscribe: Bool) async throws {
         // 注意参数名是 `rid` 不是 `id`（dj_sub.js: `data = { id: query.rid }`）
         try await toggleSub(
-            route: "/dj/sub", id: id, subscribe: subscribe, action: "电台",
+            route: "/dj/sub", id: id, subscribe: subscribe, action: "订阅电台",
             queryKey: "rid"
         )
     }
@@ -180,7 +180,7 @@ extension NeteaseProvider: MusicSocialProvider {
                               query: [queryKey: id, "t": subscribe ? "1" : "0"],
                               cookie: cookie, method: "POST")
         )
-        try requireWriteSucceeded(json, action: subscribe ? "收藏\(action)" : "取消收藏\(action)")
+        try requireWriteSucceeded(json, action: (subscribe ? "" : "取消") + action)
         invalidateCache(pathPrefixes: ["/album", "/artist", "/dj", "/user/playlist"])
     }
 

@@ -10,11 +10,11 @@ struct ProfileView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            CTPageHeader(title: "我的", subtitle: "听歌等级与记录。", icon: "person.crop.circle")
+            CTPageHeader(title: "我的", subtitle: "听歌等级与播放记录", icon: "person.crop.circle")
                 .padding(CTSpacing.xl)
 
             if !appState.canPerformWrite {
-                LoginRequiredView(feature: "听歌等级与记录")
+                LoginRequiredView(title: "登录后查看听歌记录", message: "听歌等级、每日打卡和播放排行都会显示在这里")
             } else {
                 ScrollView {
                     VStack(alignment: .leading, spacing: CTSpacing.xl) {
@@ -118,7 +118,7 @@ struct ProfileView: View {
     private var signInSubtitle: String {
         switch store.signInResult {
         case .success(let point): return "打卡成功，获得 \(point) 成长值"
-        case .alreadySigned: return "今天已经打过卡了"
+        case .alreadySigned: return "今天已打卡"
         case .failed(let message): return message
         case nil: return "连续登录可提升听歌等级"
         }
@@ -163,6 +163,7 @@ struct ProfileView: View {
                     Text("最近一周").tag(true)
                 }
                 .pickerStyle(.segmented)
+                .labelsHidden()
                 .frame(width: 200)
                 if !store.records.isEmpty {
                     Button {
@@ -176,7 +177,7 @@ struct ProfileView: View {
             }
 
             if store.isLoadingRecords {
-                ProgressView("加载中...")
+                ProgressView("加载中…")
                     .frame(maxWidth: .infinity, minHeight: 120)
             } else if let error = store.recordsError {
                 ErrorView(message: error) { Task { await store.loadRecords() } }
@@ -184,8 +185,8 @@ struct ProfileView: View {
             } else if store.records.isEmpty {
                 EmptyStateView(
                     icon: "list.bullet.rectangle",
-                    title: "听歌排行",
-                    message: store.recordsWeekly ? "最近一周还没有播放记录" : "还没有播放记录"
+                    title: "还没有播放记录",
+                    message: store.recordsWeekly ? "最近一周没有听过歌曲" : "听过的歌曲会按播放次数排在这里"
                 )
                 .frame(minHeight: 180)
             } else {

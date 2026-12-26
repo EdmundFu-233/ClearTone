@@ -15,34 +15,33 @@ struct RadioView: View {
 
     private let provider = NeteaseProvider.shared
 
-    private let columns = [GridItem(.adaptive(minimum: 170), spacing: CTSpacing.lg)]
+    private let columns = [GridItem(.adaptive(minimum: 170), spacing: CTSpacing.lg, alignment: .top)]
 
     var body: some View {
         VStack(spacing: 0) {
-            CTPageHeader(title: "电台", subtitle: "主播的声音，长音频节目。", icon: "dot.radiowaves.left.and.right")
+            CTPageHeader(title: "电台", subtitle: "播客、有声书与音乐节目", icon: "dot.radiowaves.left.and.right")
                 .padding(CTSpacing.xl)
 
             if !categories.isEmpty {
-                ScrollView(.horizontal) {
-                    HStack(spacing: CTSpacing.sm) {
-                        categoryChip(title: "全部", id: nil)
-                        ForEach(categories) { category in
-                            categoryChip(title: category.name, id: category.id)
-                        }
+                CTFlowLayout {
+                    categoryChip(title: "全部", id: nil)
+                    ForEach(categories) { category in
+                        categoryChip(title: category.name, id: category.id)
                     }
-                    .padding(.horizontal, CTSpacing.xl)
-                    .padding(.bottom, CTSpacing.md)
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, CTSpacing.xl)
+                .padding(.bottom, CTSpacing.sm)
             }
 
             if isLoading && radios.isEmpty {
-                ProgressView("加载中...")
+                ProgressView("加载中…")
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if let errorMessage, radios.isEmpty {
                 ErrorView(message: errorMessage) { Task { await load() } }
             } else if radios.isEmpty {
-                EmptyStateView(icon: "dot.radiowaves.left.and.right", title: "电台",
-                               message: "没有找到电台")
+                EmptyStateView(icon: "dot.radiowaves.left.and.right", title: "没有找到电台",
+                               message: "换个分类试试")
             } else {
                 ScrollView {
                     LazyVGrid(columns: columns, spacing: CTSpacing.lg) {
@@ -52,7 +51,9 @@ struct RadioView: View {
                             }
                         }
                     }
-                    .padding(CTSpacing.xl)
+                    .padding(.horizontal, CTSpacing.xl)
+                    .padding(.top, CTSpacing.sm)
+                    .padding(.bottom, CTSpacing.xl)
                 }
             }
         }
@@ -62,16 +63,7 @@ struct RadioView: View {
     }
 
     private func categoryChip(title: String, id: String?) -> some View {
-        let isSelected = selectedCategoryID == id
-        return Button {
-            selectedCategoryID = id
-        } label: {
-            Label(title, systemImage: isSelected ? "checkmark" : "circle")
-                .labelStyle(.titleAndIcon)
-        }
-        .buttonStyle(.bordered)
-        .accessibilityAddTraits(isSelected ? .isSelected : [])
-
+        CTFilterChip(title: title, isSelected: selectedCategoryID == id) { selectedCategoryID = id }
     }
 
     private func loadCategoriesIfNeeded() async {
@@ -180,7 +172,7 @@ struct RadioDetailView: View {
     var body: some View {
         VStack(spacing: 0) {
             if isLoading && station == nil {
-                ProgressView("加载中...")
+                ProgressView("加载中…")
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if let errorMessage, station == nil {
                 ErrorView(message: errorMessage) { Task { await load() } }
@@ -219,7 +211,7 @@ struct RadioDetailView: View {
                         Label("\(count) 期", systemImage: "list.bullet")
                     }
                     if let subs = station?.subscriberCount, subs > 0 {
-                        Label("\(subs) 订阅", systemImage: "person.2")
+                        Label("\(subs) 人订阅", systemImage: "person.2")
                     }
                 }
                 .font(CTTypography.caption)
@@ -229,14 +221,14 @@ struct RadioDetailView: View {
                     Button {
                         player.play(songs: playablePrograms.compactMap(\.song))
                     } label: {
-                        Label("播放全部节目", systemImage: "play.fill")
+                        Label("播放全部", systemImage: "play.fill")
                     }
                     .buttonStyle(.borderedProminent)
                     .disabled(playablePrograms.isEmpty)
 
                     SubscribeButton(
                         target: .radio(radioID),
-                        title: "收藏电台",
+                        title: "订阅电台",
                         isSubscribed: isSubscribed
                     ) { newValue in
                         await toggleSubscribe(newValue)
@@ -254,7 +246,7 @@ struct RadioDetailView: View {
             if isLoading {
                 ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                EmptyStateView(icon: "waveform", title: "节目", message: "该电台还没有节目")
+                EmptyStateView(icon: "waveform", title: "还没有节目", message: "主播发布后会显示在这里")
             }
         } else {
             List {
@@ -273,7 +265,7 @@ struct RadioDetailView: View {
                 if isLoadingMore {
                     HStack {
                         Spacer()
-                        ProgressView("加载中...").controlSize(.small)
+                        ProgressView("加载中…").controlSize(.small)
                         Spacer()
                     }
                 } else if hasMore && !programs.isEmpty {

@@ -58,12 +58,12 @@ struct ArtistDetailView: View {
     var body: some View {
         VStack(spacing: 0) {
             if session.isLoadingProfile && session.profile == nil {
-                ProgressView("加载中...")
+                ProgressView("加载中…")
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if let error = session.profileError, session.profile == nil {
                 ErrorView(message: error) { Task { await session.loadProfile() } }
             } else if session.profile == nil {
-                EmptyStateView(icon: "person.wave.2", title: "歌手", message: "歌手不存在或已下架")
+                EmptyStateView(icon: "person.wave.2", title: "找不到这位歌手", message: "内容可能已下架")
             } else {
                 header
                 Divider()
@@ -257,8 +257,8 @@ struct ArtistDetailView: View {
             } else if session.songs.isEmpty && session.isLoadingSongs {
                 HStack { ProgressView().frame(maxWidth: .infinity) }
             } else if session.songs.isEmpty {
-                EmptyStateView(icon: "music.note.list", title: "全部歌曲",
-                               message: "该歌手暂无可展示的歌曲")
+                EmptyStateView(icon: "music.note.list", title: "暂无歌曲",
+                               message: "这位歌手还没有可播放的歌曲")
             } else {
                 Section {
                     ForEach(session.songs) { song in
@@ -292,9 +292,9 @@ struct ArtistDetailView: View {
             if let error = session.albumsError, session.albums.isEmpty {
                 ErrorView(message: error) { Task { await session.loadAlbums() } }
             } else if session.albums.isEmpty && session.isLoadingAlbums {
-                ProgressView("加载中...").frame(maxWidth: .infinity, maxHeight: .infinity)
+                ProgressView("加载中…").frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if session.albums.isEmpty {
-                EmptyStateView(icon: "square.stack", title: "专辑", message: "暂无专辑")
+                EmptyStateView(icon: "square.stack", title: "暂无专辑", message: "这位歌手还没有发行专辑")
             } else {
                 InfiniteScrollGrid(
                     items: session.albums,
@@ -319,7 +319,7 @@ struct ArtistDetailView: View {
             } else if session.mvs.isEmpty && session.isLoadingMVs {
                 HStack { ProgressView().frame(maxWidth: .infinity) }
             } else if session.mvs.isEmpty {
-                EmptyStateView(icon: "play.rectangle", title: "MV", message: "暂无 MV")
+                EmptyStateView(icon: "play.rectangle", title: "暂无 MV", message: "这位歌手还没有发布 MV")
             } else {
                 ForEach(session.mvs) { mv in
                     ArtistMVRow(mv: mv)
@@ -362,13 +362,13 @@ struct ArtistDetailView: View {
                         }
                     }
                 } else if session.isLoadingIntro {
-                    ProgressView("加载中...").frame(maxWidth: .infinity)
+                    ProgressView("加载中…").frame(maxWidth: .infinity)
                 } else if let error = session.introError {
                     ErrorView(message: error) { Task { await session.loadIntro() } }
                         .frame(minHeight: 200)
                 } else {
-                    EmptyStateView(icon: "person.text.rectangle", title: "歌手详情",
-                                   message: "暂无介绍")
+                    EmptyStateView(icon: "person.text.rectangle", title: "暂无介绍",
+                                   message: "还没有这位歌手的资料")
                 }
 
                 if !session.similarArtists.isEmpty {

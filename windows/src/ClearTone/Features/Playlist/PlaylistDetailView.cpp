@@ -128,7 +128,7 @@ void PlaylistDetailView::showOwnedTrackMenu(const QPoint& position, int row)
         [songs, row] { PlayerController::shared().playSongs(songs, row); });
     menu.addAction(QStringLiteral("下一首播放"),
         [song] { PlayerController::shared().insertNext(song); });
-    menu.addAction(QStringLiteral("添加到队列"),
+    menu.addAction(QStringLiteral("加入队列"),
         [song] { PlayerController::shared().appendToQueue(song); });
     menu.addAction(app.isLiked(song.id) ? QStringLiteral("取消喜欢") : QStringLiteral("喜欢"),
         [&app, song] { detach(app.toggleLike(song)); });
@@ -405,13 +405,13 @@ void PlaylistDetailView::finishPendingPlayAll()
     for (const QueueItem& item : PlayerController::shared().queue().items) current.append(item.id);
     if (current != m_playAllQueueSnapshot) {
         AppState::shared().publishWriteError(
-            MusicException::unknown(QStringLiteral("等待期间播放队列已切换，已取消本次播放全部")));
+            MusicException::unknown(QStringLiteral("播放队列已更改，未播放此歌单")));
         renderHeader();
         return;
     }
     if (songs.isEmpty()) {
         AppState::shared().publishWriteError(
-            MusicException::unknown(QStringLiteral("没有可播放的曲目")));
+            MusicException::unknown(QStringLiteral("没有可播放的歌曲")));
         renderHeader();
         return;
     }
@@ -434,7 +434,8 @@ void PlaylistDetailView::render()
     if (!m_detail.has_value()) {
         const std::optional<QString> id = AppState::shared().selectedPlaylistID();
         showStatus(id.has_value() && !id->isEmpty() ? ui::statusPanel(L10n::Common::Loading, true)
-                                                    : ui::statusPanel(QStringLiteral("歌单不存在"), false));
+                                                    : ui::emptyState(QStringLiteral("找不到这个歌单"),
+            QStringLiteral("歌单可能已被删除或设为隐私")));
         return;
     }
 
@@ -516,7 +517,7 @@ QWidget* PlaylistDetailView::buildHeader()
     actionsLayout->setSpacing(CTSpacing::Md);
 
     auto* playAll = ui::accentButton(
-        m_playAllPending ? QStringLiteral("正在准备全部曲目…") : QStringLiteral("播放全部"));
+        m_playAllPending ? QStringLiteral("正在加载全部歌曲…") : QStringLiteral("播放全部"));
     playAll->setEnabled(!songs.isEmpty() && !m_playAllPending);
     connect(playAll, &QPushButton::clicked, this, [this, songs] {
         if (!m_tracksComplete) {
@@ -534,7 +535,7 @@ QWidget* PlaylistDetailView::buildHeader()
     });
     actionsLayout->addWidget(playAll);
 
-    auto* append = ui::ghostButton(QStringLiteral("添加到队列"));
+    auto* append = ui::ghostButton(QStringLiteral("加入队列"));
     append->setEnabled(!songs.isEmpty());
     connect(append, &QPushButton::clicked, this, [songs] {
         PlayerController::shared().appendToQueue(songs);
@@ -755,7 +756,7 @@ void PlaylistDetailView::showDeleteDialog()
     layout->setSpacing(CTSpacing::Lg);
     layout->addWidget(ui::titleLabel(QStringLiteral("删除歌单"), CTTypography::SectionTitle, true));
     auto* message = ui::secondaryLabel(
-        QStringLiteral("确定要删除「%1」吗？此操作不可撤销。").arg(playlist.name));
+        QStringLiteral("「%1」将被永久删除，无法恢复。").arg(playlist.name));
     message->setWordWrap(true);
     layout->addWidget(message);
 
@@ -805,7 +806,7 @@ void PlaylistDetailView::showRemoveDialog(const Song& song)
     layout->setSpacing(CTSpacing::Lg);
     layout->addWidget(ui::titleLabel(QStringLiteral("从歌单移除"), CTTypography::SectionTitle, true));
     auto* message = ui::secondaryLabel(
-        QStringLiteral("确定要从这个歌单移除「%1」吗？").arg(song.title));
+        QStringLiteral("将从这个歌单移除「%1」。").arg(song.title));
     message->setWordWrap(true);
     layout->addWidget(message);
 

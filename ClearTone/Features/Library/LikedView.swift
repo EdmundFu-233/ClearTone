@@ -39,7 +39,7 @@ struct LikedSongsContent: View {
     var body: some View {
         let songs = appState.likedSongs
         if !appState.isLoggedIn {
-            LoginRequiredView(feature: "喜欢的音乐")
+            LoginRequiredView(title: "登录后查看喜欢的音乐", message: "与网易云音乐账号中的红心歌曲保持同步")
         } else {
             if let error = appState.likedSongsLoadError {
                 LibraryLoadError(message: error) { await appState.loadLikedSongs(force: true) }
@@ -48,7 +48,7 @@ struct LikedSongsContent: View {
                 if appState.isLoadingLikedSongs {
                     ProgressView("正在加载喜欢的音乐…").frame(maxHeight: .infinity)
                 } else if appState.likedSongsLoadError == nil {
-                    EmptyStateView(icon: "heart", title: "暂无收藏", message: "喜欢的歌曲会出现在这里")
+                    EmptyStateView(icon: "heart", title: "还没有喜欢的歌曲", message: "点按歌曲旁的心形图标，即可添加到这里")
                 } else {
                     Spacer()
                 }

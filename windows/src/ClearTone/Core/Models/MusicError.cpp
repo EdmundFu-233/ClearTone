@@ -10,32 +10,32 @@ QString buildMessage(MusicErrorKind kind, const QString& detail, int code)
 {
     switch (kind) {
     case MusicErrorKind::NotLoggedIn:
-        return QStringLiteral("尚未登录，请先登录网易云账号");
+        return QStringLiteral("请先登录网易云音乐账号");
     case MusicErrorKind::SessionExpired:
         return QStringLiteral("登录状态已过期，请重新登录");
     case MusicErrorKind::NetworkUnavailable:
-        return QStringLiteral("网络不可用，请检查网络连接");
+        return QStringLiteral("网络连接不可用，请检查网络设置");
     case MusicErrorKind::RateLimited:
-        return QStringLiteral("请求过于频繁，请稍后再试");
+        return QStringLiteral("操作太频繁，请稍后再试");
     case MusicErrorKind::SongUnavailable:
-        return QStringLiteral("歌曲不可用：%1").arg(detail);
-    case MusicErrorKind::NoPlayableURL: return QStringLiteral("暂时无法获取播放地址");
-    case MusicErrorKind::PlaybackAccessDenied: return QStringLiteral("此账号没有该歌曲的播放权限");
-    case MusicErrorKind::StreamURLInvalid: return QStringLiteral("播放地址已失效，请重新获取");
-    case MusicErrorKind::PlaybackStalled: return QStringLiteral("音频缓冲超时，请重试");
-    case MusicErrorKind::DamagedAudioCache: return QStringLiteral("本地音频缓存损坏，需要联网重新加载");
+        return QStringLiteral("无法播放：%1").arg(detail);
+    case MusicErrorKind::NoPlayableURL: return QStringLiteral("暂时无法播放这首歌曲");
+    case MusicErrorKind::PlaybackAccessDenied: return QStringLiteral("当前账号无权播放这首歌曲");
+    case MusicErrorKind::StreamURLInvalid: return QStringLiteral("播放链接已过期，请重新播放");
+    case MusicErrorKind::PlaybackStalled: return QStringLiteral("加载时间过长，请检查网络后重试");
+    case MusicErrorKind::DamagedAudioCache: return QStringLiteral("缓存文件已损坏，请联网后重新播放");
     case MusicErrorKind::ApiError:
-        return QStringLiteral("接口错误 (%1)：%2").arg(code).arg(detail);
+        return QStringLiteral("%1（错误码 %2）").arg(detail, QString::number(code));
     case MusicErrorKind::HelperProcessUnavailable:
-        return QStringLiteral("本地服务不可用，请尝试重启应用");
+        return QStringLiteral("本地服务未启动，请重新打开澄音");
     case MusicErrorKind::HelperProcessTimeout:
-        return QStringLiteral("本地服务响应超时");
+        return QStringLiteral("本地服务响应超时，请稍后重试");
     case MusicErrorKind::HelperAuthFailed:
-        return QStringLiteral("本地服务鉴权失败");
+        return QStringLiteral("本地服务连接异常，请重新打开澄音");
     case MusicErrorKind::RequestTimeout:
         return QStringLiteral("请求超时，请稍后重试");
     case MusicErrorKind::InvalidResponse:
-        return QStringLiteral("服务器返回数据格式异常");
+        return QStringLiteral("返回的数据有误，请稍后重试");
     case MusicErrorKind::Cancelled:
         return QStringLiteral("操作已取消");
     case MusicErrorKind::UnsupportedFormat:

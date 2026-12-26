@@ -158,7 +158,7 @@ final class AudioCacheManager: ObservableObject {
     var totalCacheBytes: Int64 { index.values.reduce(0) { $0 + $1.sizeBytes } }
 
     var formattedTotalSize: String {
-        ByteCountFormatter.string(fromByteCount: totalCacheBytes, countStyle: .file)
+        totalCacheBytes == 0 ? "0 KB" : ByteCountFormatter.string(fromByteCount: totalCacheBytes, countStyle: .file)
     }
 
     /// 标记正在播放的缓存曲目，淘汰时保护它

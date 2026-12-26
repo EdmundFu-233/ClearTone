@@ -8,6 +8,7 @@ struct IOSLibraryView: View {
     @StateObject private var local = MobileLocalLibrary()
     @State private var importing = false
     @State private var importError: String?
+    @State private var importTitle = "导入失败"
     @State private var creating = false
     @State private var name = ""
     var body: some View {
@@ -26,9 +27,13 @@ struct IOSLibraryView: View {
                     } else {
                         Image(systemName: "person.crop.circle.fill").font(.system(size: 48)).foregroundStyle(IOSTheme.accent).accessibilityHidden(true)
                         VStack(alignment: .leading, spacing: 6) {
-                            Text("登录同步收藏，或直接导入本地音乐").font(.subheadline).foregroundStyle(.secondary)
-                            Button("登录网易云音乐") { appState.isLoginPresented = true }.font(.subheadline.weight(.semibold)).padding(.vertical, 6)
+                            Text("未登录").font(.title3.bold())
+                            Text("登录后同步喜欢的音乐和歌单").font(.subheadline).foregroundStyle(.secondary)
                         }
+                        if !typeSize.isAccessibilitySize { Spacer(minLength: 0) }
+                        Button("登录") { appState.isLoginPresented = true }
+                            .buttonStyle(.borderedProminent).buttonBorderShape(.capsule)
+                            .accessibilityLabel("登录网易云音乐")
                     }
                 }.padding(.vertical, 10)
             }
@@ -41,18 +46,18 @@ struct IOSLibraryView: View {
                         IOSFailure(message: error) { Task { await appState.loadLikedSongs(force: true) } }
                     }
                     NavigationLink { IOSSongListView(title: "喜欢的音乐", songs: appState.likedSongs) } label: {
-                        libraryItem("喜欢的音乐", subtitle: "\(appState.likedSongs.count) 首收藏", icon: "heart.fill", color: .pink)
+                        libraryItem("喜欢的音乐", subtitle: "\(appState.likedSongs.count) 首", icon: "heart.fill", color: .pink)
                     }
                 } else {
-                    Button { appState.isLoginPresented = true } label: { libraryItem("喜欢的音乐", subtitle: "登录后查看收藏", icon: "heart.fill", color: .pink) }.buttonStyle(.plain)
+                    Button { appState.isLoginPresented = true } label: { libraryItem("喜欢的音乐", subtitle: "登录后查看", icon: "heart.fill", color: .pink) }.buttonStyle(.plain)
                 }
                 NavigationLink { IOSSongListView(title: "最近播放", songs: player.recentlyPlayed) } label: {
-                    libraryItem("最近播放", subtitle: "\(player.recentlyPlayed.count) 首", icon: "clock.fill", color: .orange)
+                    libraryItem("最近播放", subtitle: player.recentlyPlayed.isEmpty ? "还没有播放记录" : "\(player.recentlyPlayed.count) 首", icon: "clock.fill", color: .orange)
                 }
                 NavigationLink { IOSSongListView(title: "本地音乐", songs: local.songs) } label: {
-                    libraryItem("本地音乐", subtitle: "\(local.songs.count) 首 · 可离线播放", icon: "folder.fill", color: IOSTheme.accent)
+                    libraryItem("本地音乐", subtitle: local.songs.isEmpty ? "还没有导入歌曲" : "\(local.songs.count) 首 · 可离线播放", icon: "folder.fill", color: IOSTheme.accent)
                 }
-                Button { importing = true } label: { Label("从文件导入音频", systemImage: "plus.circle.fill").font(.subheadline.weight(.semibold)).frame(minHeight: 44) }
+                Button { importing = true } label: { Label("从「文件」导入音乐", systemImage: "plus.circle.fill").font(.subheadline.weight(.semibold)).frame(minHeight: 44) }
             }
             if appState.isLoggedIn {
                 Section {
@@ -64,7 +69,7 @@ struct IOSLibraryView: View {
                     if appState.userPlaylists.isEmpty, !appState.isLoadingUserPlaylists, appState.userPlaylistsLoadError == nil {
                         Text("还没有创建歌单").font(.subheadline).foregroundStyle(.secondary).padding(.vertical, 8)
                     }
-                    if appState.canPerformWrite { Button("创建歌单", systemImage: "plus.circle.fill") { creating = true } }
+                    if appState.canPerformWrite { Button("新建歌单", systemImage: "plus.circle.fill") { creating = true } }
                 } header: { Text("我的歌单 · \(appState.userPlaylists.count)") }
             }
         }
@@ -77,18 +82,20 @@ struct IOSLibraryView: View {
                     let urls = try result.get()
                     let summary = await local.importFiles(urls)
                     if !summary.failures.isEmpty {
+                        importTitle = summary.imported > 0 ? "部分歌曲未导入" : "导入失败"
                         importError = "已导入 \(summary.imported) 首，跳过 \(summary.skipped) 首，失败 \(summary.failures.count) 首。\n"
                             + summary.failures.joined(separator: "\n")
                     } else {
                         importError = nil
                     }
                 } catch {
+                    importTitle = "导入失败"
                     importError = error.ctUserMessage
                 }
             }
         }
-        .alert("导入失败", isPresented: Binding(get: { importError != nil }, set: { if !$0 { importError = nil } })) { Button("好") { importError = nil } } message: { Text(importError ?? "") }
-        .alert("创建歌单", isPresented: $creating) {
+        .alert(importTitle, isPresented: Binding(get: { importError != nil }, set: { if !$0 { importError = nil } })) { Button("好") { importError = nil } } message: { Text(importError ?? "") }
+        .alert("新建歌单", isPresented: $creating) {
             TextField("歌单名称", text: $name)
             Button("取消", role: .cancel) { name = "" }
             Button("创建") {

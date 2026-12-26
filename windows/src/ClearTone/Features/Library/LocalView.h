@@ -40,6 +40,7 @@ private:
     Task<void> runImportAsync(std::function<Task<QList<Song>>()> action);
 
     QLabel* m_title = nullptr;
+    QLabel* m_subtitle = nullptr;
     QWidget* m_searchRow = nullptr;
     QLineEdit* m_searchBox = nullptr;
     QLabel* m_countText = nullptr;

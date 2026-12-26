@@ -51,7 +51,7 @@ RecentView::RecentView(QWidget* parent)
     titleLayout->setContentsMargins(0, 0, 0, 0);
     titleLayout->setSpacing(CTSpacing::Xs);
     titleLayout->addWidget(ui::titleLabel(QStringLiteral("最近播放"), CTTypography::PageTitle, true));
-    m_subtitle = ui::secondaryLabel(QStringLiteral("听过的歌会出现在这里。"));
+    m_subtitle = ui::secondaryLabel(QString());
     titleLayout->addWidget(m_subtitle);
 
     m_playAll = ui::accentButton(QStringLiteral("播放全部"));
@@ -107,11 +107,12 @@ void RecentView::render()
 {
     const QList<Song> songs = PlayerController::shared().recentlyPlayed();
     m_playAll->setVisible(!songs.isEmpty());
-    m_subtitle->setText(songs.isEmpty() ? QStringLiteral("听过的歌会出现在这里。")
-                                        : QStringLiteral("最近 %1 首").arg(songs.size()));
+    m_subtitle->setText(songs.isEmpty() ? QStringLiteral("0 首")
+                                        : QStringLiteral("%1 首").arg(songs.size()));
 
     if (songs.isEmpty()) {
-        setHost(m_hostLayout, ui::statusPanel(QStringLiteral("暂无播放记录"), false), m_list);
+        setHost(m_hostLayout, ui::emptyState(QStringLiteral("还没有播放记录"),
+            QStringLiteral("听过的歌曲会显示在这里")), m_list);
         return;
     }
 

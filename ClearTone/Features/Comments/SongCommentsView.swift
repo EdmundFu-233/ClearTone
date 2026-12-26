@@ -34,7 +34,7 @@ struct SongCommentsView: View {
                 ProgressView("正在加载评论…").frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if store.comments.isEmpty {
                 if store.errorMessage == nil {
-                    EmptyStateView(icon: "text.bubble", title: "暂无评论", message: "")
+                    EmptyStateView(icon: "text.bubble", title: "暂无评论", message: "这首歌还没有人评论")
                 } else {
                     Spacer()
                 }
@@ -95,7 +95,8 @@ struct SongCommentsView: View {
                     }
                 }
                 .pickerStyle(.segmented)
-                .frame(maxWidth: 300)
+                .labelsHidden()
+                .fixedSize()
 
                 Spacer()
 
@@ -116,11 +117,11 @@ struct SongCommentsView: View {
     @ViewBuilder
     private var composerHint: some View {
         if !appState.canPerformWrite {
-            Text("登录后可发表评论、点赞")
+            Text("登录后可点赞评论")
                 .font(CTTypography.caption)
                 .foregroundStyle(CTColors.textSecondary(for: colorScheme))
         } else {
-            Text("发表评论依赖网易云的反作弊校验，当前版本仅支持阅读与点赞")
+            Text("暂不支持发表评论，请前往网易云音乐 App 发表")
                 .font(CTTypography.caption)
                 .foregroundStyle(CTColors.textSecondary(for: colorScheme))
         }
@@ -143,7 +144,7 @@ struct SongCommentsView: View {
             if store.isLoadingMore {
                 HStack {
                     Spacer()
-                    ProgressView("加载中...").controlSize(.small)
+                    ProgressView("加载中…").controlSize(.small)
                     Spacer()
                 }
                 .padding(.vertical, CTSpacing.md)
@@ -235,7 +236,7 @@ struct CommentRow: View {
                         Label("\(comment.replyCount) 条回复", systemImage: "arrowshape.turn.up.left")
                             .font(CTTypography.caption)
                             .foregroundStyle(CTColors.textSecondary(for: colorScheme))
-                            .help("回复功能尚未接入")
+                            .help("暂不支持查看回复")
                     }
                 }
             }

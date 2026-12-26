@@ -170,7 +170,7 @@ final class LibraryStore: ObservableObject {
         } catch {
             guard contextKey == context, mutationGeneration == mutation else { return false }
             CTLog.general.error("取消收藏失败: \(CTLog.sanitize(error.localizedDescription))")
-            errorMessage = "取消收藏失败：\(error.ctUserMessage)"
+            errorMessage = "操作失败：\(error.ctUserMessage)"
             return false
         }
     }

@@ -21,7 +21,7 @@ struct SubscribeButton: View {
 
     private var label: String {
         if isWorking { return "" }
-        return isSubscribed == true ? "已收藏" : title
+        return isSubscribed == true ? "已\(target.actionVerb)" : title
     }
 
     var body: some View {
@@ -52,8 +52,8 @@ struct SubscribeButton: View {
     }
 
     private var helpText: String {
-        if !appState.isLoggedIn { return "登录后可收藏" }
-        return isSubscribed == true ? "取消收藏\(target.displayName)" : "收藏到「我的\(target.displayName)」"
+        if !appState.isLoggedIn { return "登录后可\(target.actionVerb)" }
+        return "\(isSubscribed == true ? "取消" : "")\(target.actionVerb)\(target.displayName)"
     }
 }
 
@@ -205,27 +205,29 @@ struct AlbumCardView: View {
 /// 单独抽出来是因为这类提示很容易写成「假装能点」的空壳按钮；
 /// 这里直接给一个明确的行动入口（去登录）。
 struct LoginRequiredView: View {
-    let feature: String
+    let title: String
+    let message: String
     @EnvironmentObject var appState: AppState
     @Environment(\.colorScheme) var colorScheme
 
     var body: some View {
-        VStack(spacing: CTSpacing.lg) {
-            Image(systemName: "person.crop.circle.badge.questionmark")
+        VStack(spacing: CTSpacing.md) {
+            Image(systemName: "person.crop.circle")
                 .font(.system(size: 44))
                 .foregroundStyle(CTColors.textSecondary(for: colorScheme).opacity(0.5))
-            Text("登录后使用\(feature)")
+            Text(title)
                 .font(CTTypography.sectionTitle)
                 .foregroundStyle(CTColors.textPrimary(for: colorScheme))
-            Text("\(feature)属于账号数据，扫码登录后即可使用。")
+            Text(message)
                 .font(CTTypography.body)
                 .foregroundStyle(CTColors.textSecondary(for: colorScheme))
                 .multilineTextAlignment(.center)
 
             // 只置位，不自己呈现：登录弹窗的唯一呈现点是工具栏的 AccountButton
             // （见 AppState.isLoginPresented 的注释）
-            Button("扫码登录") { appState.isLoginPresented = true }
+            Button("登录") { appState.isLoginPresented = true }
                 .buttonStyle(.borderedProminent)
+                .controlSize(.large)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .padding(CTSpacing.xl)
@@ -244,7 +246,7 @@ struct InfiniteScrollGrid<Item: Identifiable, Content: View>: View {
     var body: some View {
         ScrollView {
             LazyVGrid(
-                columns: [GridItem(.adaptive(minimum: minimumItemWidth), spacing: CTSpacing.lg)],
+                columns: [GridItem(.adaptive(minimum: minimumItemWidth), spacing: CTSpacing.lg, alignment: .top)],
                 spacing: CTSpacing.lg
             ) {
                 ForEach(items) { item in
@@ -254,7 +256,8 @@ struct InfiniteScrollGrid<Item: Identifiable, Content: View>: View {
                         }
                 }
             }
-            .padding(CTSpacing.lg)
+            .padding(.horizontal, CTSpacing.xl)
+            .padding(.vertical, CTSpacing.lg)
 
             if isLoading {
                 ProgressView()

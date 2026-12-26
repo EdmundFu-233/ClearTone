@@ -52,7 +52,7 @@ LikedView::LikedView(QWidget* parent)
     titleLayout->setContentsMargins(0, 0, 0, 0);
     titleLayout->setSpacing(CTSpacing::Xs);
     titleLayout->addWidget(ui::titleLabel(QStringLiteral("喜欢的音乐"), CTTypography::PageTitle, true));
-    m_subtitle = ui::secondaryLabel(QStringLiteral("把心动的旋律，留在身边。"));
+    m_subtitle = ui::secondaryLabel(QString());
     titleLayout->addWidget(m_subtitle);
 
     m_playAll = ui::accentButton(QStringLiteral("播放全部"));
@@ -165,7 +165,7 @@ void LikedView::render()
         setHost(m_feedbackLayout, nullptr);
     }
     if (!app.isLoggedIn()) {
-        m_subtitle->setText(QStringLiteral("登录后查看喜欢的歌曲"));
+        m_subtitle->setText(QStringLiteral("网易云音乐账号中的红心歌曲"));
         m_playAll->setVisible(false);
         setHost(m_hostLayout, buildLoginRequired(), m_list);
         return;
@@ -176,7 +176,8 @@ void LikedView::render()
 
     if (songs.isEmpty()) {
         QWidget* content = app.isLoadingLikedSongs() ? ui::statusPanel(QStringLiteral("正在加载喜欢的音乐…"))
-            : app.likedSongsLoadError().isEmpty() ? ui::statusPanel(QStringLiteral("还没有喜欢的歌曲"), false) : nullptr;
+            : app.likedSongsLoadError().isEmpty() ? ui::emptyState(QStringLiteral("还没有喜欢的歌曲"),
+            QStringLiteral("点击歌曲旁的心形图标，即可添加到这里")) : nullptr;
         setHost(m_hostLayout, content, m_list);
         return;
     }
@@ -187,22 +188,8 @@ void LikedView::render()
 
 QWidget* LikedView::buildLoginRequired()
 {
-    auto* panel = new QWidget();
-    auto* layout = new QVBoxLayout(panel);
-    layout->setContentsMargins(0, 60, 0, 60);
-    layout->setSpacing(CTSpacing::Md);
-    layout->setAlignment(Qt::AlignCenter);
-
-    auto* hint = ui::secondaryLabel(QStringLiteral("登录后查看喜欢的歌曲"));
-    hint->setAlignment(Qt::AlignCenter);
-    layout->addWidget(hint, 0, Qt::AlignHCenter);
-
-    auto* login = ui::accentButton(QStringLiteral("去登录"));
-    connect(login, &QPushButton::clicked, this, [] {
-        AppState::shared().setIsLoginPresented(true);
-    });
-    layout->addWidget(login, 0, Qt::AlignHCenter);
-    return panel;
+    return ui::loginRequired(QStringLiteral("登录后查看喜欢的音乐"),
+        QStringLiteral("与网易云音乐账号中的红心歌曲保持同步"));
 }
 
 CT_REGISTER_PAGE(Page::Liked, LikedView);

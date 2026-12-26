@@ -150,7 +150,7 @@ private struct IOSMiniPlayer: View {
     private func status(_ song: Song) -> String {
         if player.currentSong == nil { return "待播放 · " + song.artistNames }
         if case .failed = player.playbackState { return "播放失败 · 点按查看" }
-        if player.playbackState.isLoading { return "正在加载…" }
+        if player.playbackState.isLoading { return "加载中…" }
         if player.playbackState.isBuffering { return "正在缓冲…" }
         return song.artistNames
     }
@@ -191,7 +191,7 @@ struct IOSSongRow: View {
                     // 限流冷却期间禁用并说明原因 —— 否则按钮看着可点，点下去毫无反应
                     .disabled(appState.isLikeWriteCoolingDown)
                     if appState.isLikeWriteCoolingDown {
-                        Text(appState.likesWriteError ?? "操作过于频繁，约 \(appState.likeCooldownRemaining) 秒后可再试")
+                        Text(appState.likesWriteError ?? "操作太频繁，请 \(appState.likeCooldownRemaining) 秒后再试")
                     }
                     ForEach(song.artists) { artist in NavigationLink(artist.name) { IOSCollectionView(kind: .artist(artist.id)) } }
                     if let album = song.album { NavigationLink("专辑：\(album.name)") { IOSCollectionView(kind: .album(album.id)) } }
@@ -232,7 +232,7 @@ struct IOSFailure: View {
     var body: some View {
         VStack(spacing: 12) {
             Image(systemName: "wifi.exclamationmark").font(.title2).foregroundStyle(.secondary).accessibilityHidden(true)
-            Text("暂时无法加载").font(.headline)
+            Text("加载失败").font(.headline)
             Text(message).font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
             Button("重试", action: retry).buttonStyle(.bordered)
         }.frame(maxWidth: .infinity).padding()

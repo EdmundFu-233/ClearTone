@@ -35,26 +35,54 @@ namespace ct {
 
 namespace {
 
-QWidget* labeled(const QString& text, QWidget* control)
-{
-    auto* panel = new QWidget();
-    auto* layout = new QVBoxLayout(panel);
-    layout->setContentsMargins(0, 0, 0, 0);
-    layout->setSpacing(4);
-    auto* label = new QLabel(text);
-    label->setStyleSheet(
-        QStringLiteral("color: %1; font-weight: 500;").arg(CTColors::textPrimary().name()));
-    layout->addWidget(label);
-    control->setMaximumWidth(440);
-    layout->addWidget(control);
-    return panel;
-}
-
-QWidget* hint(const QString& text)
+QLabel* hint(const QString& text)
 {
     auto* label = ui::secondaryLabel(text);
     label->setWordWrap(true);
     return label;
+}
+
+QLabel* rowTitle(const QString& text)
+{
+    auto* label = new QLabel(text);
+    label->setStyleSheet(
+        QStringLiteral("color: %1; font-weight: 500;").arg(CTColors::textPrimary().name()));
+    return label;
+}
+
+// 一行设置：左边名称与说明，右边控件。
+QWidget* settingRow(QLabel* title, QLabel* detail, QWidget* control)
+{
+    auto* row = new QWidget();
+    auto* layout = new QHBoxLayout(row);
+    layout->setContentsMargins(0, 0, 0, 0);
+    layout->setSpacing(CTSpacing::Lg);
+    auto* text = new QVBoxLayout();
+    text->setSpacing(CTSpacing::Xs);
+    text->addWidget(title);
+    if (detail) text->addWidget(detail);
+    layout->addLayout(text, 1);
+    if (control) {
+        control->setAccessibleName(title->text());
+        layout->addWidget(control, 0, Qt::AlignVCenter);
+    }
+    return row;
+}
+
+// 复选框自带可点击的文字，说明与文字左对齐。
+QWidget* checkRow(QCheckBox* box, const QString& detail)
+{
+    auto* row = new QWidget();
+    auto* layout = new QVBoxLayout(row);
+    layout->setContentsMargins(0, 0, 0, 0);
+    layout->setSpacing(0);
+    layout->addWidget(box);
+    if (!detail.isEmpty()) {
+        auto* label = hint(detail);
+        label->setContentsMargins(26, 0, 0, 0);
+        layout->addWidget(label);
+    }
+    return row;
 }
 
 QWidget* section(const QString& title, QWidget* content)
@@ -135,24 +163,13 @@ void SettingsView::buildUi()
     titleLayout->setContentsMargins(0, 0, 0, 0);
     titleLayout->setSpacing(CTSpacing::Xs);
     titleLayout->addWidget(ui::titleLabel(QStringLiteral("设置"), CTTypography::PageTitle, true));
-    titleLayout->addWidget(ui::secondaryLabel(QStringLiteral("外观、播放与账号。")));
-
-    m_saveHint = ui::secondaryLabel(QString());
-    m_saveHint->setAlignment(Qt::AlignVCenter);
-
-    auto* saveButton = ui::accentButton(QStringLiteral("保存设置"));
-    connect(saveButton, &QPushButton::clicked, this, [this] {
-        save();
-        m_saveHint->setText(QStringLiteral("已保存"));
-    });
+    titleLayout->addWidget(ui::secondaryLabel(QStringLiteral("更改会自动保存")));
 
     auto* header = new QWidget(this);
     auto* headerLayout = new QHBoxLayout(header);
     headerLayout->setContentsMargins(CTSpacing::Xl, CTSpacing::Xl, CTSpacing::Xl, CTSpacing::Lg);
     headerLayout->addWidget(titleStack);
     headerLayout->addStretch(1);
-    headerLayout->addWidget(m_saveHint);
-    headerLayout->addWidget(saveButton);
     root->addWidget(header);
 
     auto* body = new QWidget();
@@ -173,16 +190,16 @@ void SettingsView::buildSections(QWidget* body)
 
     m_themeBox = new QComboBox();
     m_themeBox->addItems({QStringLiteral("跟随系统"), QStringLiteral("深色"), QStringLiteral("浅色")});
-    m_resumeBox = new QCheckBox(QStringLiteral("启动时保留上次播放进度"));
-    m_cacheBox = new QCheckBox(QStringLiteral("缓存播放的音乐（128kbps OPUS）"));
+    m_resumeBox = new QCheckBox(QStringLiteral("记住上次播放进度"));
+    m_cacheBox = new QCheckBox(QStringLiteral("缓存播放过的歌曲"));
     m_qualityBox = new QComboBox();
     m_closeBox = new QComboBox();
     for (const CloseBehavior behavior :
         {CloseBehavior::KeepPlaying, CloseBehavior::MinimizeToMenuBar, CloseBehavior::Quit}) {
         m_closeBox->addItem(closeBehavior::displayName(behavior));
     }
-    m_menuBarBox = new QCheckBox(QStringLiteral("菜单栏常驻"));
-    m_miniTopBox = new QCheckBox(QStringLiteral("迷你播放器置顶"));
+    m_menuBarBox = new QCheckBox(QStringLiteral("始终显示系统托盘图标"));
+    m_miniTopBox = new QCheckBox(QStringLiteral("迷你播放器保持在最前"));
     m_performanceBox = new QComboBox();
     for (const PerformanceMode mode :
         {PerformanceMode::Auto, PerformanceMode::Saver, PerformanceMode::Quality, PerformanceMode::Static}) {
@@ -193,82 +210,47 @@ void SettingsView::buildSections(QWidget* body)
     m_offsetBox->setSingleStep(0.1);
     m_offsetBox->setDecimals(1);
     m_offsetBox->setFixedWidth(120);
+    m_offsetBox->setSuffix(QStringLiteral(" 秒"));
+    for (QComboBox* box : {m_themeBox, m_qualityBox, m_closeBox, m_performanceBox}) box->setFixedWidth(200);
 
     m_closeHint = ui::secondaryLabel(QString());
     m_closeHint->setWordWrap(true);
-    m_offsetDescription = ui::secondaryLabel(QString());
-    m_cacheSizeText = ui::secondaryLabel(QString());
+    m_offsetDescription = hint(QString());
+    m_cacheSizeText = rowTitle(QString());
 
-    auto* appearance = new QWidget();
-    auto* appearanceLayout = new QVBoxLayout(appearance);
-    appearanceLayout->setContentsMargins(0, 0, 0, 0);
-    appearanceLayout->setSpacing(CTSpacing::Md);
-    appearanceLayout->addWidget(labeled(QStringLiteral("主题"), m_themeBox));
-    appearanceLayout->addWidget(hint(QStringLiteral("深色与浅色只影响应用外观，随时可以改回跟随系统。")));
-    bodyLayout->addWidget(section(QStringLiteral("外观"), appearance));
+    auto makeGroup = [bodyLayout](const QString& title, const QList<QWidget*>& rows) {
+        auto* group = new QWidget();
+        auto* layout = new QVBoxLayout(group);
+        layout->setContentsMargins(0, 0, 0, 0);
+        layout->setSpacing(CTSpacing::Md);
+        for (int index = 0; index < rows.size(); ++index) {
+            if (index > 0) layout->addWidget(ui::separator());
+            layout->addWidget(rows[index]);
+        }
+        bodyLayout->addWidget(section(title, group));
+    };
 
-    auto* playback = new QWidget();
-    auto* playbackLayout = new QVBoxLayout(playback);
-    playbackLayout->setContentsMargins(0, 0, 0, 0);
-    playbackLayout->setSpacing(CTSpacing::Md);
-    playbackLayout->addWidget(m_resumeBox);
-    playbackLayout->addWidget(
-         hint(QStringLiteral("不会自动播放。点击播放后从上次的位置继续；关闭时从头播放。")));
-    playbackLayout->addWidget(ui::separator());
-    playbackLayout->addWidget(labeled(QStringLiteral("默认音质"), m_qualityBox));
-    playbackLayout->addWidget(hint(QStringLiteral(
-        "只对本地没有缓存、必须走在线流的歌曲生效。选「自动」时按会员状态决定：VIP 走无损，否则走极高。")));
-    playbackLayout->addWidget(ui::separator());
-    playbackLayout->addWidget(m_cacheBox);
-    playbackLayout->addWidget(hint(QStringLiteral(
-        "听过的网易云歌曲会转成缓存，再次播放优先使用；单条最多保留 7 天，过期后重新拉流。")));
-    auto* cacheRow = new QWidget();
-    auto* cacheRowLayout = new QHBoxLayout(cacheRow);
-    cacheRowLayout->setContentsMargins(0, 0, 0, 0);
-    cacheRowLayout->addWidget(m_cacheSizeText);
-    cacheRowLayout->addStretch(1);
-    m_clearCacheButton = ui::ghostButton(QStringLiteral("清空缓存"));
-    cacheRowLayout->addWidget(m_clearCacheButton);
-    playbackLayout->addWidget(cacheRow);
-    bodyLayout->addWidget(section(QStringLiteral("播放"), playback));
+    makeGroup(QStringLiteral("外观"),
+        {settingRow(rowTitle(QStringLiteral("主题")), nullptr, m_themeBox),
+            settingRow(rowTitle(QStringLiteral("动画性能")),
+                hint(QStringLiteral("选择「节能」可减少正在播放页背景动画的耗电。")), m_performanceBox)});
 
-    auto* window = new QWidget();
-    auto* windowLayout = new QVBoxLayout(window);
-    windowLayout->setContentsMargins(0, 0, 0, 0);
-    windowLayout->setSpacing(CTSpacing::Md);
-    windowLayout->addWidget(labeled(QStringLiteral("关闭窗口时"), m_closeBox));
-    windowLayout->addWidget(m_closeHint);
-    windowLayout->addWidget(m_menuBarBox);
-    windowLayout->addWidget(hint(QStringLiteral(
-        "只要应用在运行就显示菜单栏图标，不受「关闭窗口时」影响。关掉它时，图标只在选了「缩到菜单栏」且当前没有窗口时出现。")));
-    windowLayout->addWidget(m_miniTopBox);
-    bodyLayout->addWidget(section(QStringLiteral("窗口"), window));
+    m_clearCacheButton = ui::ghostButton(QStringLiteral("清除缓存"));
+    makeGroup(QStringLiteral("播放"),
+        {settingRow(rowTitle(QStringLiteral("默认音质")),
+             hint(QStringLiteral("「自动」会为 VIP 账号选择无损，其他账号选择极高。已缓存的歌曲会优先播放缓存。")),
+             m_qualityBox),
+            checkRow(m_resumeBox, QStringLiteral("重新打开后，从上次停下的位置继续播放。")),
+            settingRow(rowTitle(QStringLiteral("歌词时间")), m_offsetDescription, m_offsetBox)});
 
-    auto* performance = new QWidget();
-    auto* performanceLayout = new QVBoxLayout(performance);
-    performanceLayout->setContentsMargins(0, 0, 0, 0);
-    performanceLayout->setSpacing(CTSpacing::Md);
-    performanceLayout->addWidget(labeled(QStringLiteral("性能模式"), m_performanceBox));
-    performanceLayout->addWidget(hint(QStringLiteral("调整背景动画的资源占用。")));
-    bodyLayout->addWidget(section(QStringLiteral("性能"), performance));
+    makeGroup(QStringLiteral("缓存"),
+        {checkRow(m_cacheBox,
+             QStringLiteral("再次播放时打开更快，也更省流量。缓存音质为 128 kbps，保留 7 天。")),
+            settingRow(m_cacheSizeText, nullptr, m_clearCacheButton)});
 
-    auto* lyrics = new QWidget();
-    auto* lyricsLayout = new QVBoxLayout(lyrics);
-    lyricsLayout->setContentsMargins(0, 0, 0, 0);
-    lyricsLayout->setSpacing(CTSpacing::Md);
-    auto* offsetRow = new QWidget();
-    auto* offsetRowLayout = new QHBoxLayout(offsetRow);
-    offsetRowLayout->setContentsMargins(0, 0, 0, 0);
-    auto* offsetLabel = new QLabel(QStringLiteral("时间偏移"));
-    offsetLabel->setStyleSheet(QStringLiteral("color: %1;").arg(CTColors::textPrimary().name()));
-    offsetRowLayout->addWidget(offsetLabel);
-    offsetRowLayout->addStretch(1);
-    offsetRowLayout->addWidget(m_offsetBox);
-    offsetRowLayout->addSpacing(CTSpacing::Md);
-    offsetRowLayout->addWidget(m_offsetDescription);
-    lyricsLayout->addWidget(offsetRow);
-    lyricsLayout->addWidget(hint(QStringLiteral("字幕比音频早或晚时在这里微调。正值表示歌词提前。")));
-    bodyLayout->addWidget(section(QStringLiteral("歌词"), lyrics));
+    makeGroup(QStringLiteral("窗口"),
+        {settingRow(rowTitle(QStringLiteral("关闭窗口时")), m_closeHint, m_closeBox),
+            checkRow(m_menuBarBox, QString()), checkRow(m_miniTopBox, QString())});
 
     auto* account = new QWidget();
     auto* accountLayout = new QHBoxLayout(account);
@@ -286,8 +268,8 @@ void SettingsView::buildSections(QWidget* body)
     aboutLayout->setContentsMargins(0, 0, 0, 0);
     aboutLayout->setSpacing(CTSpacing::Xs);
     const QString version = QCoreApplication::applicationVersion();
-    auto* versionLabel = new QLabel(version.isEmpty() ? QStringLiteral("澄音 v" CT_APP_VERSION)
-                                                       : QStringLiteral("澄音 v%1").arg(version));
+    auto* versionLabel = new QLabel(version.isEmpty() ? QStringLiteral("澄音 " CT_APP_VERSION)
+                                                       : QStringLiteral("澄音 %1").arg(version));
     versionLabel->setStyleSheet(QStringLiteral("color: %1;").arg(CTColors::textPrimary().name()));
     aboutLayout->addWidget(versionLabel);
     auto* updateRow = new QWidget(about);
@@ -295,21 +277,16 @@ void SettingsView::buildSections(QWidget* body)
     updateLayout->setContentsMargins(0, 0, 0, 0);
     m_updateButton = ui::ghostButton(QStringLiteral("检查更新"));
     m_updateButton->setObjectName(QStringLiteral("ctCheckUpdates"));
-#if defined(Q_PROCESSOR_ARM_64)
-    const QString architecture = QStringLiteral("ARM64");
-#else
-    const QString architecture = QStringLiteral("x64");
-#endif
-    m_downloadButton = ui::accentButton(QStringLiteral("下载 Windows %1 版本").arg(architecture));
+    m_downloadButton = ui::accentButton(QStringLiteral("前往下载"));
     m_downloadButton->hide();
     updateLayout->addWidget(m_updateButton);
     updateLayout->addWidget(m_downloadButton);
     updateLayout->addStretch(1);
     aboutLayout->addWidget(updateRow);
-    m_updateHint = ui::secondaryLabel(QStringLiteral("从 GitHub Releases 手动检查 Windows %1 更新。")
-                                          .arg(architecture));
+    m_updateHint = ui::secondaryLabel(QString());
+    m_updateHint->hide();
     aboutLayout->addWidget(m_updateHint);
-    aboutLayout->addWidget(hint(QStringLiteral("第三方网易云音乐客户端，与网易公司无关联")));
+    aboutLayout->addWidget(hint(QStringLiteral("第三方网易云音乐客户端，与网易公司无关联。")));
     bodyLayout->addWidget(section(QStringLiteral("关于"), about));
 
     connect(m_themeBox, &QComboBox::currentIndexChanged, this, [this] { save(); });
@@ -340,7 +317,8 @@ void SettingsView::checkForUpdates()
     if (!m_updateClient) m_updateClient = new QNetworkAccessManager(this);
     m_updateButton->setEnabled(false);
     m_downloadButton->hide();
-    m_updateHint->setText(QStringLiteral("正在检查 GitHub 更新…"));
+    m_updateHint->show();
+    m_updateHint->setText(QStringLiteral("正在检查更新…"));
     QNetworkRequest request(QUrl(QStringLiteral("https://api.github.com/repos/EdmundFu-233/ClearTone/releases/latest")));
     request.setRawHeader("User-Agent", "ClearTone-Windows");
     request.setTransferTimeout(10000);
@@ -360,12 +338,12 @@ void SettingsView::checkForUpdates()
         const QString installed = QCoreApplication::applicationVersion().isEmpty()
             ? QStringLiteral(CT_APP_VERSION) : QCoreApplication::applicationVersion();
         if (!updates::isNewer(release->version, installed)) {
-            m_updateHint->setText(QStringLiteral("已是最新版本（%1）。").arg(installed));
+            m_updateHint->setText(QStringLiteral("已是最新版本。"));
         } else if (release->downloadUrl.isEmpty()) {
 #if defined(Q_PROCESSOR_ARM_64)
-            m_updateHint->setText(QStringLiteral("发现 %1，但尚无 Windows ARM64 下载包。").arg(release->version));
+            m_updateHint->setText(QStringLiteral("发现新版本 %1，暂时没有 Windows ARM64 安装包。").arg(release->version));
 #else
-            m_updateHint->setText(QStringLiteral("发现 %1，但尚无 Windows x64 下载包。").arg(release->version));
+            m_updateHint->setText(QStringLiteral("发现新版本 %1，暂时没有 Windows x64 安装包。").arg(release->version));
 #endif
         } else {
             m_updateHint->setText(QStringLiteral("发现新版本 %1。").arg(release->version));
@@ -402,7 +380,6 @@ void SettingsView::loadSettings()
     m_offsetBox->setValue(m_settings.lyricOffset);
     m_loading = false;
 
-    m_saveHint->clear();
     updateAccount();
     updateCloseHint();
     updateOffsetDescription();
@@ -439,18 +416,18 @@ void SettingsView::updateOffsetDescription()
 {
     const double value = m_offsetBox->value();
     if (std::abs(value) < 0.001) {
-        m_offsetDescription->setText(QStringLiteral("0.0 秒"));
+        m_offsetDescription->setText(QStringLiteral("歌词与声音不同步时调整。正值提前，负值延后。"));
     } else if (value > 0) {
-        m_offsetDescription->setText(QStringLiteral("提前 %1 秒").arg(value, 0, 'f', 1));
+        m_offsetDescription->setText(QStringLiteral("歌词提前 %1 秒").arg(value, 0, 'f', 1));
     } else {
-        m_offsetDescription->setText(QStringLiteral("延后 %1 秒").arg(-value, 0, 'f', 1));
+        m_offsetDescription->setText(QStringLiteral("歌词延后 %1 秒").arg(-value, 0, 'f', 1));
     }
 }
 
 void SettingsView::updateCacheSize()
 {
     m_cacheSizeText->setText(
-        QStringLiteral("缓存占用：%1").arg(AudioCacheManager::shared().formattedTotalSize()));
+        QStringLiteral("已使用 %1").arg(AudioCacheManager::shared().formattedTotalSize()));
     m_clearCacheButton->setEnabled(AudioCacheManager::shared().totalCacheBytes() > 0);
 }
 
@@ -477,7 +454,7 @@ QString SettingsView::autoQualityLabel() const
 {
     const bool isVIP = PlayerController::shared().isAccountVIP();
     const QualityLevel resolved = songQualityPolicy::defaultLevel(isVIP);
-    return isVIP ? QStringLiteral("自动（VIP → %1）").arg(quality::displayName(resolved))
+    return isVIP ? QStringLiteral("自动（VIP %1）").arg(quality::displayName(resolved))
                  : QStringLiteral("自动（%1）").arg(quality::displayName(resolved));
 }
 
@@ -490,7 +467,6 @@ Task<void> SettingsView::logoutAsync()
     }
     if (!*alive) co_return;
     updateAccount();
-    m_saveHint->clear();
     co_return;
 }
 

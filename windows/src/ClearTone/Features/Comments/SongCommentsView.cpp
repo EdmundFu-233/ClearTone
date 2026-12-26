@@ -277,7 +277,8 @@ void SongCommentsView::render()
     if (hasSong && m_store.isLoading() && !hasComments) {
         m_contentLayout->addWidget(ui::statusPanel(QStringLiteral("正在加载评论…"), true));
     } else if (!hasComments && !hasError) {
-        m_contentLayout->addWidget(ui::statusPanel(QStringLiteral("暂无评论"), false));
+        m_contentLayout->addWidget(ui::emptyState(QStringLiteral("暂无评论"),
+            QStringLiteral("这首歌还没有人评论")));
     }
     if (hasComments) {
         for (const Comment& comment : m_store.comments()) m_contentLayout->addWidget(buildRow(comment));
@@ -350,8 +351,8 @@ QWidget* SongCommentsView::buildHeader()
     layout->addWidget(sortRow);
 
     auto* note = ui::secondaryLabel(AppState::shared().canPerformWrite()
-            ? QStringLiteral("发表评论依赖网易云的反作弊校验，当前版本仅支持阅读与点赞")
-            : QStringLiteral("登录后可发表评论、点赞"));
+            ? QStringLiteral("暂不支持发表评论，请前往网易云音乐 App 发表")
+            : QStringLiteral("登录后可点赞评论"));
     note->setWordWrap(true);
     layout->addWidget(note);
 
@@ -460,7 +461,7 @@ QWidget* SongCommentsView::buildFooter()
     layout->setAlignment(Qt::AlignHCenter);
 
     if (AppState::shared().isLikeWriteCoolingDown()) {
-        layout->addWidget(ui::secondaryLabel(QStringLiteral("操作过于频繁，请稍后再试")));
+        layout->addWidget(ui::secondaryLabel(QStringLiteral("操作太频繁，请稍后再试")));
     }
     if (m_store.likeError().has_value()) {
         auto* error = ui::secondaryLabel(*m_store.likeError());

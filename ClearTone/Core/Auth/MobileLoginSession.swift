@@ -33,14 +33,14 @@ final class MobileLoginSession: ObservableObject {
         do {
             let generated = try await provider.fetchQRCodeKey()
             guard token == generation, !Task.isCancelled else { return }
-            key = generated; status = "请使用网易云音乐扫描二维码"
+            key = generated; status = "请使用网易云音乐 App 扫码"
             for _ in 0..<120 {
                 try Task.checkCancellation()
                 let response = try await provider.checkQRCodeStatus(key: generated)
                 guard token == generation, !Task.isCancelled else { return }
                 switch response {
-                case .waitingScan: status = "等待扫码；也可以将二维码保存后从相册识别"
-                case .scannedWaitingConfirm: status = "已扫码，请在网易云音乐中确认"
+                case .waitingScan: status = "等待扫码"
+                case .scannedWaitingConfirm: status = "扫码成功，请在网易云音乐中确认"
                 case .success(let cookie):
                     try await commit(cookie: cookie, token: token)
                     return

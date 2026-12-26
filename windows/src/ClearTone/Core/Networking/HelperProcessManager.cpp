@@ -282,7 +282,7 @@ Task<void> HelperProcessManager::performStart(CancellationToken ct)
     } catch (...) {
         stopProcess();
         setState({HelperState::Kind::Failed, 0, QStringLiteral("健康检查超时")});
-        m_lastError = QStringLiteral("本地服务启动超时，请重试");
+        m_lastError = QStringLiteral("本地服务启动超时，请重新打开澄音");
         // 冷启动偶发超时：自动重试一次，失败则交给调用方。
         scheduleRestart(1000, false);
         throw MusicException::helperProcessTimeout();

@@ -49,7 +49,7 @@ struct PlaylistNameSheet: View {
             }
 
             if case .create = mode {
-                Toggle("隐私歌单（不公开显示）", isOn: $isPrivate)
+                Toggle("设为隐私歌单（仅自己可见）", isOn: $isPrivate)
                     .toggleStyle(.switch)
             }
 
@@ -114,7 +114,7 @@ struct ConfirmDeletePlaylistSheet: View {
             Text("删除歌单")
                 .font(CTTypography.sectionTitle)
                 .foregroundStyle(CTColors.textPrimary(for: colorScheme))
-            Text("确定要删除「\(playlist.name)」吗？此操作不可撤销。")
+            Text("「\(playlist.name)」将被永久删除，无法恢复。")
                 .font(CTTypography.body)
                 .foregroundStyle(CTColors.textSecondary(for: colorScheme))
                 .fixedSize(horizontal: false, vertical: true)
@@ -197,7 +197,7 @@ struct AddToPlaylistSheet: View {
                     Divider().padding(.vertical, CTSpacing.xs)
 
                     if appState.writableUserPlaylists.isEmpty {
-                        Text("还没有可添加的自建歌单")
+                        Text("还没有创建歌单")
                             .font(CTTypography.caption)
                             .foregroundStyle(CTColors.textSecondary(for: colorScheme))
                             .padding(CTSpacing.md)

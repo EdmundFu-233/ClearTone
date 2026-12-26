@@ -13,8 +13,6 @@ struct IOSLoginView: View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: 24) {
-                    Image(systemName: "waveform.circle.fill").font(.system(size: 64)).foregroundStyle(.indigo)
-                    Text("连接网易云音乐").font(.title2.bold())
                     if typeSize.isAccessibilitySize { modePicker.pickerStyle(.menu) }
                     else { modePicker.pickerStyle(.segmented) }
                     if mode == 0 {
@@ -23,21 +21,21 @@ struct IOSLoginView: View {
                                 .accessibilityLabel("网易云登录二维码")
                             ShareLink(item: Image(uiImage: qr), preview: SharePreview("澄音登录二维码", image: Image(uiImage: qr))) { Label("保存或分享二维码", systemImage: "square.and.arrow.up") }
                         } else if session.isLoading { ProgressView() }
-                        Text(session.status).font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                        Text(session.status).font(.headline).multilineTextAlignment(.center)
                         Button("刷新二维码") { refreshID = UUID() }.buttonStyle(.bordered)
-                        Text("在网易云音乐中扫描，或保存二维码后使用扫一扫的相册入口识别。").font(.footnote).foregroundStyle(.secondary)
+                        Text("用另一台设备上的网易云音乐扫码。也可以保存二维码，再在网易云音乐「扫一扫」中从相册选取。").font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
                     } else {
-                        SecureField("粘贴网易云 Cookie", text: $cookie).textInputAutocapitalization(.never).autocorrectionDisabled().textFieldStyle(.roundedBorder)
+                        SecureField("Cookie", text: $cookie).textInputAutocapitalization(.never).autocorrectionDisabled().textFieldStyle(.roundedBorder)
                         Button("登录") {
                             Task { await session.login(cookie: cookie); cookie = "" }
                         }.buttonStyle(.borderedProminent).disabled(cookie.isEmpty || session.isLoading)
-                        Text("Cookie 仅保存在本机系统钥匙串中。此方式适用于已有的网易云网页登录凭据。").font(.footnote).foregroundStyle(.secondary)
-                        if session.isLoading { ProgressView("验证登录…") }
+                        Text("粘贴网易云音乐网页版的登录 Cookie。它只保存在本机钥匙串中。").font(.footnote).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
+                        if session.isLoading { ProgressView("正在验证…") }
                     }
                     if let error = session.errorMessage { Text(error).foregroundStyle(.red).font(.subheadline) }
                 }.padding(24).frame(maxWidth: 520).frame(maxWidth: .infinity)
             }
-            .navigationTitle("登录").navigationBarTitleDisplayMode(.inline)
+            .navigationTitle("登录网易云音乐").navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } } }
         }
         .task(id: "\(mode)-\(refreshID)") { if mode == 0 { await session.poll() } }

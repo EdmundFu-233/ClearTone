@@ -10,11 +10,11 @@ struct MessagesView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            CTPageHeader(title: "消息", subtitle: "评论、回复与私信都在这里。", icon: "bell")
+            CTPageHeader(title: "消息", subtitle: "通知、私信与评论", icon: "bell")
                 .padding(CTSpacing.xl)
 
             if !appState.canPerformWrite {
-                LoginRequiredView(feature: "消息")
+                LoginRequiredView(title: "登录后查看消息", message: "通知、私信和你发表的评论都会显示在这里")
             } else if store.contextKey != appState.dataContextKey {
                 // dataContextKey 已切换但 task 尚未运行时，旧 Store 快照也不能渲染一帧。
                 ProgressView("正在切换账号…")
@@ -25,9 +25,7 @@ struct MessagesView: View {
                         Text(tab.rawValue).tag(tab)
                     }
                 }
-                .pickerStyle(.segmented)
-                .padding(.horizontal, CTSpacing.xl)
-                .padding(.bottom, CTSpacing.md)
+                .ctPageTabs()
 
                 Group {
                     switch tab {
@@ -64,12 +62,12 @@ struct MessagesView: View {
     @ViewBuilder
     private var noticesPane: some View {
         if store.isLoadingNotices {
-            ProgressView("加载中...")
+            ProgressView("加载中…")
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else if let error = store.noticesError {
             ErrorView(message: error) { Task { await store.loadNotices() } }
         } else if store.notices.isEmpty {
-            EmptyStateView(icon: "bell", title: "通知", message: "暂时没有新通知")
+            EmptyStateView(icon: "bell", title: "暂无通知", message: "有人回复或点赞时会显示在这里")
         } else {
             List(store.notices) { notice in
                 HStack(alignment: .top, spacing: CTSpacing.md) {
@@ -121,12 +119,12 @@ struct MessagesView: View {
         if let conversation = store.selectedConversation {
             conversationDetail(conversation)
         } else if store.isLoadingConversations {
-            ProgressView("加载中...")
+            ProgressView("加载中…")
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else if let error = store.conversationsError {
             ErrorView(message: error) { Task { await store.loadConversations() } }
         } else if store.conversations.isEmpty {
-            EmptyStateView(icon: "text.bubble", title: "私信", message: "没有私信会话")
+            EmptyStateView(icon: "text.bubble", title: "暂无私信", message: "收到的私信会显示在这里")
         } else {
             List(store.conversations) { conversation in
                 Button {
@@ -195,14 +193,14 @@ struct MessagesView: View {
             Divider()
 
             if store.isLoadingMessages {
-                ProgressView("加载中...")
+                ProgressView("加载中…")
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if let error = store.messagesError {
                 ErrorView(message: error) {
                     Task { await store.openConversation(conversation) }
                 }
             } else if store.messages.isEmpty {
-                EmptyStateView(icon: "text.bubble", title: "私信", message: "没有消息记录")
+                EmptyStateView(icon: "text.bubble", title: "暂无消息", message: "这个会话还没有内容")
             } else {
                 ScrollView {
                     VStack(spacing: CTSpacing.md) {
@@ -245,7 +243,7 @@ struct MessagesView: View {
             HStack(spacing: CTSpacing.sm) {
                 Image(systemName: "paperplane")
                     .foregroundStyle(.secondary)
-                Text("发送私信依赖网易云的反作弊校验，当前版本仅支持阅读")
+                Text("暂不支持发送私信，请前往网易云音乐 App 回复")
                     .font(CTTypography.caption)
                     .foregroundStyle(CTColors.textSecondary(for: colorScheme))
             }
@@ -258,12 +256,12 @@ struct MessagesView: View {
     @ViewBuilder
     private var myCommentsPane: some View {
         if store.isLoadingMyComments {
-            ProgressView("加载中...")
+            ProgressView("加载中…")
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else if let error = store.myCommentsError {
             ErrorView(message: error) { Task { await store.loadMyComments() } }
         } else if store.myComments.isEmpty {
-            EmptyStateView(icon: "text.bubble", title: "我的评论", message: "还没有发表过评论")
+            EmptyStateView(icon: "text.bubble", title: "还没有评论", message: "你在网易云音乐发表的评论会显示在这里")
         } else {
             List(store.myComments) { item in
                 VStack(alignment: .leading, spacing: CTSpacing.xs) {

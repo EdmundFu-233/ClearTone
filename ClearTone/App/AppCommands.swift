@@ -64,10 +64,10 @@ struct AppCommands: Commands {
 
             Divider()
 
-            Button("音量+") { PlayerController.shared.volume = min(1, PlayerController.shared.volume + 0.1) }
+            Button("调高音量") { PlayerController.shared.volume = min(1, PlayerController.shared.volume + 0.1) }
                 .keyboardShortcut(.upArrow, modifiers: .command)
 
-            Button("音量-") { PlayerController.shared.volume = max(0, PlayerController.shared.volume - 0.1) }
+            Button("调低音量") { PlayerController.shared.volume = max(0, PlayerController.shared.volume - 0.1) }
                 .keyboardShortcut(.downArrow, modifiers: .command)
 
             Divider()
@@ -75,7 +75,7 @@ struct AppCommands: Commands {
             Button("切换播放模式") { PlayerController.shared.cyclePlayMode() }
                 .keyboardShortcut("l", modifiers: [.command, .shift])
 
-            Button("收藏/取消收藏当前歌曲") {
+            Button("喜欢/取消喜欢当前歌曲") {
                 guard let song = PlayerController.shared.currentSong,
                       let state = AppStateLocator.shared.state else { return }
                 Task { @MainActor in await state.toggleLike(song) }
@@ -92,7 +92,7 @@ struct AppCommands: Commands {
             // Cmd+Q 是系统退出。队列用 ⇧⌘0：侧栏第 10 个栏目（消息）占用了 ⌘0，
             // 两个菜单项抢同一个 key equivalent 时只有先出现的那条生效，
             // 「显示/隐藏队列」会永远按不出来。
-            Button("显示/隐藏队列") { appState?.showQueue.toggle() }
+            Button("显示/隐藏播放队列") { appState?.showQueue.toggle() }
                 .keyboardShortcut("0", modifiers: [.command, .shift])
         }
 

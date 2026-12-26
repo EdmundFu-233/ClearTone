@@ -237,7 +237,7 @@ void NowPlayingView::buildUi()
         "QPushButton:disabled { color: %3; }")
                                          .arg(primaryText().name(), CTColors::DarkOverlay.name(),
                                              faintText().name());
-    m_offsetDecrease = new QPushButton(QStringLiteral("-"), toolbar);
+    m_offsetDecrease = new QPushButton(QStringLiteral("−"), toolbar);
     m_offsetIncrease = new QPushButton(QStringLiteral("+"), toolbar);
     m_offsetReset = new QPushButton(QStringLiteral("重置"), toolbar);
     for (QPushButton* button : {m_offsetDecrease, m_offsetIncrease, m_offsetReset}) {
@@ -245,7 +245,11 @@ void NowPlayingView::buildUi()
         button->setCursor(Qt::PointingHandCursor);
         button->setStyleSheet(smallButtonStyle);
     }
-    m_offsetText = new QLabel(QStringLiteral("0.0s"), toolbar);
+    m_offsetDecrease->setToolTip(QStringLiteral("歌词延后 0.1 秒"));
+    m_offsetDecrease->setAccessibleName(QStringLiteral("歌词延后 0.1 秒"));
+    m_offsetIncrease->setToolTip(QStringLiteral("歌词提前 0.1 秒"));
+    m_offsetIncrease->setAccessibleName(QStringLiteral("歌词提前 0.1 秒"));
+    m_offsetText = new QLabel(QStringLiteral("歌词时间"), toolbar);
     m_offsetText->setAlignment(Qt::AlignCenter);
     m_offsetText->setMinimumWidth(64);
     m_offsetText->setStyleSheet(QStringLiteral("color: %1; font-size: 12px;").arg(secondaryText().name()));
@@ -259,9 +263,6 @@ void NowPlayingView::buildUi()
     columns->addWidget(right, 1);
     grid->addWidget(content, 0, 0);
 
-    m_closeButton = makeGlyphButton(QStringLiteral("\uE1B1"), primaryText(), 14, m_root);
-    m_closeButton->setToolTip(L10n::Common::Close);
-    grid->addWidget(m_closeButton, 0, 0, Qt::AlignRight | Qt::AlignTop);
 
     connect(m_translationToggle, &QPushButton::toggled, this, [this](bool checked) {
         m_showTranslation = checked;
@@ -274,8 +275,6 @@ void NowPlayingView::buildUi()
     connect(m_offsetDecrease, &QPushButton::clicked, this, [this] { adjustOffset(-0.1); });
     connect(m_offsetIncrease, &QPushButton::clicked, this, [this] { adjustOffset(0.1); });
     connect(m_offsetReset, &QPushButton::clicked, this, [this] { adjustOffset(-m_lyricOffset); });
-    connect(m_closeButton, &QPushButton::clicked, this,
-        [] { AppState::shared().setIsNowPlayingExpanded(false); });
 }
 
 QWidget* NowPlayingView::buildLeftColumn()
@@ -304,7 +303,7 @@ QWidget* NowPlayingView::buildLeftColumn()
     m_titleText->setAlignment(Qt::AlignCenter);
     titleLayout->addWidget(m_titleText, 1);
     m_likeButton = makeGlyphButton(QStringLiteral("\uE0F5"), secondaryText(), 20, titleRow);
-    m_likeButton->setToolTip(QStringLiteral("收藏到喜欢的音乐"));
+    m_likeButton->setToolTip(QStringLiteral("添加到喜欢的音乐"));
     titleLayout->addWidget(m_likeButton);
     m_addToPlaylistButton = makeGlyphButton(QStringLiteral("\uE140"), secondaryText(), 20, titleRow);
     m_addToPlaylistButton->setToolTip(QStringLiteral("添加到歌单"));
@@ -318,7 +317,7 @@ QWidget* NowPlayingView::buildLeftColumn()
     });
     layout->addWidget(titleRow);
 
-    m_artistButton = new QPushButton(QStringLiteral("未知艺术家"), left);
+    m_artistButton = new QPushButton(QString(), left);
     m_artistButton->setFlat(true);
     m_artistButton->setCursor(Qt::PointingHandCursor);
     m_artistButton->setToolTip(QStringLiteral("打开歌手"));
@@ -382,7 +381,7 @@ QWidget* NowPlayingView::buildLeftColumn()
     m_qualityButton = new QPushButton(QStringLiteral("音质"), volumeRow);
     m_qualityButton->setFlat(true);
     m_qualityButton->setCursor(Qt::PointingHandCursor);
-    m_qualityButton->setToolTip(QStringLiteral("为这首歌指定音质"));
+    m_qualityButton->setToolTip(QStringLiteral("为这首歌单独选择音质"));
     m_qualityButton->setStyleSheet(
         QStringLiteral("QPushButton { background: transparent; border: none; color: %1;"
                        " font-size: 12px; padding: 3px 8px; border-radius: 6px; }"
@@ -673,9 +672,10 @@ void NowPlayingView::refresh()
 
     m_titleText->setFullText(song.has_value() ? song->title : QStringLiteral("未在播放"));
     const bool hasArtist = song.has_value() && !song->artists.isEmpty();
-    const QString artistText = hasArtist ? song->artistNames() : QStringLiteral("未知艺术家");
+    const QString artistText = hasArtist ? song->artistNames()
+        : song.has_value() ? QStringLiteral("未知歌手") : QStringLiteral("选一首歌开始播放");
     m_artistButton->setText(m_artistButton->fontMetrics().elidedText(artistText, Qt::ElideRight, 380));
-    m_artistButton->setToolTip(artistText);
+    m_artistButton->setToolTip(hasArtist ? artistText : QString());
     m_artistButton->setEnabled(hasArtist);
     // 隐藏时按控件实际尺寸解码，展开后再按 2x 重载：600px 大图每首歌
     // 占 1.4MB，长时间切歌会把封面缓存迅速顶满。
@@ -699,8 +699,8 @@ void NowPlayingView::refresh()
     m_likeButton->setStyleSheet(glyphStyle(liked ? accentText() : secondaryText(), 20));
     m_likeButton->setEnabled(isNetease && AppState::shared().isLoggedIn());
     m_addToPlaylistButton->setEnabled(isNetease && AppState::shared().canPerformWrite());
-    m_likeButton->setToolTip(liked ? QStringLiteral("取消收藏")
-                                   : QStringLiteral("收藏到喜欢的音乐"));
+    m_likeButton->setToolTip(liked ? QStringLiteral("取消喜欢")
+                                   : QStringLiteral("添加到喜欢的音乐"));
 
     const std::optional<QualityLevel> overrideLevel
         = song.has_value() ? player.qualityOverrideFor(song->id) : std::nullopt;
@@ -768,7 +768,7 @@ void NowPlayingView::showQualityMenu()
 
     auto* menu = new QMenu(this);
     menu->setAttribute(Qt::WA_DeleteOnClose);
-    auto* autoAction = menu->addAction(QStringLiteral("自动（跟随全局设置）"));
+    auto* autoAction = menu->addAction(QStringLiteral("跟随默认音质"));
     autoAction->setCheckable(true);
     autoAction->setChecked(!current.has_value());
     const QString songID = song->id;
@@ -902,7 +902,8 @@ void NowPlayingView::renderLyricState()
     m_loadingPanel->setVisible(loading);
     m_errorPanel->setVisible(!loading && hasError);
     m_purePanel->setVisible(!loading && !hasError && pure);
-    m_emptyPanel->setVisible(!loading && !hasError && !pure && !hasLines);
+    m_emptyPanel->setVisible(!loading && !hasError && !pure && !hasLines
+        && PlayerController::shared().currentSong().has_value());
     m_lyricScroll->setVisible(!loading && !hasError && !pure && hasLines);
     if (hasError) m_lyricErrorText->setText(*m_lyrics.errorMessage());
     if (!m_lyricScroll->isVisible() && !hasLines) m_backToCurrentButton->setVisible(false);
@@ -1055,11 +1056,11 @@ void NowPlayingView::updateOffsetUi()
 {
     const bool adjusted = std::abs(m_lyricOffset) >= 0.001;
     if (!adjusted) {
-        m_offsetText->setText(QStringLiteral("0.0s"));
+        m_offsetText->setText(QStringLiteral("歌词时间"));
     } else if (m_lyricOffset > 0) {
-        m_offsetText->setText(QStringLiteral("提前 %1s").arg(m_lyricOffset, 0, 'f', 1));
+        m_offsetText->setText(QStringLiteral("提前 %1 秒").arg(m_lyricOffset, 0, 'f', 1));
     } else {
-        m_offsetText->setText(QStringLiteral("延后 %1s").arg(-m_lyricOffset, 0, 'f', 1));
+        m_offsetText->setText(QStringLiteral("延后 %1 秒").arg(-m_lyricOffset, 0, 'f', 1));
     }
     m_offsetText->setStyleSheet(QStringLiteral("color: %1; font-size: 12px;")
                                     .arg(adjusted ? accentText().name() : secondaryText().name()));

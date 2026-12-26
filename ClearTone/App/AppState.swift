@@ -858,7 +858,7 @@ public class AppState: ObservableObject {
         case search = "搜索"
         case topList = "排行榜"
         case radio = "电台"
-        case personalFM = "私人FM"
+        case personalFM = "私人 FM"
         case myMusic = "我的音乐"
         case liked = "喜欢的音乐"
         case local = "本地音乐"

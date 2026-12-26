@@ -41,6 +41,7 @@ private:
     QLabel* m_qrImage = nullptr;
     QProgressBar* m_spinner = nullptr;
     QLabel* m_statusText = nullptr;
+    QLabel* m_promptText = nullptr;
     QLabel* m_errorText = nullptr;
     QPushButton* m_retryButton = nullptr;
 

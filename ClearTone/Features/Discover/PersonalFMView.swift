@@ -15,7 +15,7 @@ struct PersonalFMView: View {
             HStack {
                 CTPageHeader(
                     title: "私人 FM",
-                    subtitle: "根据你的口味生成 endless 流。",
+                    subtitle: "根据你的听歌口味连续推荐",
                     icon: "waveform.badge.magnifyingglass"
                 )
                 Spacer()
@@ -28,26 +28,28 @@ struct PersonalFMView: View {
                         }
                         .buttonStyle(.bordered)
                     }
-                    Button {
-                        Task { await session.reload() }
-                    } label: {
-                        Label("换一批", systemImage: "arrow.clockwise")
+                    if appState.canPerformWrite {
+                        Button {
+                            Task { await session.reload() }
+                        } label: {
+                            Label("换一批", systemImage: "arrow.clockwise")
+                        }
+                        .buttonStyle(.bordered)
+                        .disabled(session.isLoading)
                     }
-                    .buttonStyle(.bordered)
-                    .disabled(!appState.canPerformWrite || session.isLoading)
                 }
             }
             .padding(CTSpacing.xl)
 
             if !appState.canPerformWrite {
-                LoginRequiredView(feature: "私人 FM")
+                LoginRequiredView(title: "登录后收听私人 FM", message: "根据你的听歌口味连续推荐歌曲")
             } else if session.isLoading && session.songs.isEmpty {
-                ProgressView("加载中...")
+                ProgressView("加载中…")
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if let error = session.errorMessage {
                 ErrorView(message: error) { Task { await session.reload() } }
             } else if session.songs.isEmpty {
-                EmptyStateView(icon: "waveform", title: "私人 FM", message: "点「换一批」获取推荐")
+                EmptyStateView(icon: "waveform", title: "还没有推荐歌曲", message: "点按「换一批」获取推荐")
             } else {
                 List {
                     ForEach(session.songs) { song in

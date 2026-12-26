@@ -89,13 +89,13 @@ struct SidebarView: View {
                         HStack(spacing: CTSpacing.sm) {
                             ProgressView()
                                 .controlSize(.small)
-                            Text("加载中...")
+                            Text("加载中…")
                                 .font(CTTypography.caption)
                                 .foregroundStyle(CTColors.textSecondary(for: colorScheme))
                             Spacer()
                         }
                     } else if appState.userPlaylists.isEmpty && appState.userPlaylistsLoadError == nil {
-                        Text("暂无歌单")
+                        Text("还没有创建歌单")
                             .foregroundStyle(CTColors.textSecondary(for: colorScheme))
                             .font(CTTypography.caption)
                     } else {
@@ -113,7 +113,7 @@ struct SidebarView: View {
                             .help(error)
                     }
                 } else {
-                    Text("登录后同步歌单")
+                    Text("登录后显示你的歌单")
                         .foregroundStyle(CTColors.textSecondary(for: colorScheme))
                         .font(CTTypography.caption)
                 }
@@ -202,9 +202,11 @@ struct ToolbarView: View {
             }
 
             if appState.currentPage == .search {
-                Label("搜索音乐", systemImage: "magnifyingglass")
-                    .font(CTTypography.bodyMedium)
-                    .foregroundStyle(.secondary)
+                // 搜索页自带输入框，这里只放标题，不再出现第二个搜索框
+                Text(AppState.Page.search.rawValue)
+                    .font(CTTypography.sectionTitle)
+                    .foregroundStyle(CTColors.textPrimary(for: colorScheme))
+                    .accessibilityAddTraits(.isHeader)
             } else {
                 SearchField(session: appState.desktopSearch)
                     .frame(maxWidth: 360)
@@ -214,7 +216,7 @@ struct ToolbarView: View {
             // 账户头像
             AccountButton()
         }
-        .padding(.horizontal, CTSpacing.lg)
+        .padding(.horizontal, CTSpacing.xl)
         .padding(.vertical, CTSpacing.xs)
         .background(CTColors.background(for: colorScheme))
         .onReceive(NotificationCenter.default.publisher(for: .cleartoneFocusSearch)) { _ in
@@ -245,7 +247,7 @@ struct SearchField: View {
                         .foregroundStyle(.secondary)
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("清空搜索")
+                .accessibilityLabel("清除搜索内容")
             }
         }
         .padding(.horizontal, CTSpacing.md)
@@ -310,7 +312,7 @@ struct AccountButton: View {
                 .menuIndicator(.hidden)
                 .frame(width: 36, height: 32)
                 .help(appState.account?.nickname ?? "")
-                .accessibilityLabel("账户")
+                .accessibilityLabel("账号")
                 .accessibilityValue(appState.account?.nickname ?? "")
             } else {
                 Button(action: { appState.isLoginPresented = true }) {

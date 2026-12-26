@@ -84,7 +84,7 @@ QWidget* makeRadioCard(const RadioStation& radio)
     auto* name = ui::titleElidedLabel(radio.name, CTTypography::Body, true);
     name->setMaximumWidth(160);
     layout->addWidget(name);
-    layout->addWidget(ui::secondaryElidedLabel(QStringLiteral("%1 节目").arg(radio.programCount)));
+    layout->addWidget(ui::secondaryElidedLabel(QStringLiteral("%1 期节目").arg(radio.programCount)));
 
     const QString id = radio.id;
     card->onClicked = [id] { AppState::shared().openRadio(id); };
@@ -126,7 +126,7 @@ ProfileView::ProfileView(QWidget* parent)
     titleLayout->setContentsMargins(CTSpacing::Xl, CTSpacing::Xl, CTSpacing::Xl, CTSpacing::Lg);
     titleLayout->setSpacing(CTSpacing::Xs);
     titleLayout->addWidget(ui::titleLabel(QStringLiteral("我的"), CTTypography::PageTitle, true));
-    m_subtitle = ui::secondaryLabel(QStringLiteral("听歌记录与收藏。"));
+    m_subtitle = ui::secondaryLabel(QStringLiteral("播放记录、收藏与评论"));
     titleLayout->addWidget(m_subtitle);
     root->addWidget(titleStack);
 
@@ -404,7 +404,7 @@ void ProfileView::render()
         m_subtitle->setText(account && !account->nickname.isEmpty() ? account->nickname
                                                                     : QStringLiteral("已登录"));
     } else {
-        m_subtitle->setText(QStringLiteral("听歌记录与收藏。"));
+        m_subtitle->setText(QStringLiteral("播放记录、收藏与评论"));
     }
 
     clearLayout(m_bodyLayout);
@@ -424,23 +424,8 @@ void ProfileView::render()
 
 QWidget* ProfileView::buildLoginRequired()
 {
-    auto* panel = new QWidget();
-    auto* layout = new QVBoxLayout(panel);
-    layout->setContentsMargins(0, 60, 0, 60);
-    layout->setSpacing(CTSpacing::Md);
-    layout->setAlignment(Qt::AlignCenter);
-
-    auto* hint = new QLabel(QStringLiteral("登录后查看听歌记录与收藏"));
-    hint->setStyleSheet(QStringLiteral("color: %1;").arg(CTColors::textSecondary().name()));
-    hint->setAlignment(Qt::AlignCenter);
-    layout->addWidget(hint, 0, Qt::AlignHCenter);
-
-    auto* login = ui::accentButton(QStringLiteral("去登录"));
-    connect(login, &QPushButton::clicked, this, [] {
-        AppState::shared().setIsLoginPresented(true);
-    });
-    layout->addWidget(login, 0, Qt::AlignHCenter);
-    return panel;
+    return ui::loginRequired(QStringLiteral("登录后查看听歌记录"),
+        QStringLiteral("播放排行、每日打卡、收藏和评论都会显示在这里"));
 }
 
 QWidget* ProfileView::buildAccountCard()
@@ -528,12 +513,12 @@ QString ProfileView::signInSubtitle() const
         case SignInResult::Kind::Success:
             return QStringLiteral("打卡成功，获得 %1 成长值").arg(m_signIn->point);
         case SignInResult::Kind::AlreadySigned:
-            return QStringLiteral("今天已经打过卡了");
+            return QStringLiteral("今天已打卡");
         case SignInResult::Kind::Failed:
             return m_signIn->reason;
         }
     }
-    return QStringLiteral("每天登录即可打卡");
+    return QStringLiteral("打卡可获得成长值");
 }
 
 QWidget* ProfileView::buildSignInButton()
@@ -599,7 +584,8 @@ QWidget* ProfileView::buildRecordsSection()
             detach(loadRecordsAsync(token));
         }));
     } else if (m_records.isEmpty()) {
-        layout->addWidget(ui::statusPanel(QStringLiteral("暂无内容"), false));
+        layout->addWidget(ui::emptyState(QStringLiteral("还没有播放记录"),
+            QStringLiteral("听过的歌曲会按播放次数排在这里")));
     } else {
         layout->addWidget(buildRecordList());
     }
@@ -623,7 +609,7 @@ QWidget* ProfileView::buildSubscriptionsSection()
     auto* layout = new QVBoxLayout(section);
     layout->setContentsMargins(0, 0, 0, 0);
     layout->setSpacing(CTSpacing::Lg);
-    layout->addWidget(ui::titleLabel(QStringLiteral("我的收藏"), CTTypography::SectionTitle, true));
+    layout->addWidget(ui::titleLabel(QStringLiteral("收藏与关注"), CTTypography::SectionTitle, true));
 
     const bool empty = m_subArtists.isEmpty() && m_subAlbums.isEmpty() && m_subRadios.isEmpty()
         && m_subPlaylists.isEmpty();
@@ -638,7 +624,8 @@ QWidget* ProfileView::buildSubscriptionsSection()
                 detach(loadSubscriptionsAsync(token));
             }));
         } else {
-            layout->addWidget(ui::statusPanel(QStringLiteral("暂无内容"), false));
+            layout->addWidget(ui::emptyState(QStringLiteral("暂无收藏"),
+            QStringLiteral("收藏的专辑、关注的歌手和订阅的电台会显示在这里")));
         }
         return section;
     }
@@ -666,7 +653,7 @@ QWidget* ProfileView::buildSubscriptionsSection()
         for (const RadioStation& radio : std::as_const(m_subRadios)) {
             cards.append(makeRadioCard(radio));
         }
-        layout->addWidget(subscriptionGroup(QStringLiteral("收藏的电台"), ui::cardGrid(cards)));
+        layout->addWidget(subscriptionGroup(QStringLiteral("订阅的电台"), ui::cardGrid(cards)));
     }
     if (!m_subPlaylists.isEmpty()) {
         QList<QWidget*> cards;
@@ -706,7 +693,8 @@ QWidget* ProfileView::buildMyCommentsSection()
         return section;
     }
     if (m_myComments.isEmpty()) {
-        layout->addWidget(ui::statusPanel(QStringLiteral("暂无内容"), false));
+        layout->addWidget(ui::emptyState(QStringLiteral("还没有评论"),
+            QStringLiteral("你在网易云音乐发表的评论会显示在这里")));
         return section;
     }
 

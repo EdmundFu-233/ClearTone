@@ -50,11 +50,11 @@ enum PlaybackItemError {
         }
         #if os(iOS)
         if avCodes.contains(where: { [.operationInterrupted, .mediaServicesWereReset, .sessionWasInterrupted].contains($0) }) {
-            return .unknown("音频播放被系统中断，请恢复播放")
+            return .unknown("播放被系统中断，请重新播放")
         }
         #endif
         if avCodes.contains(.decoderTemporarilyUnavailable) {
-            return .unknown("音频解码器暂时不可用，请恢复播放")
+            return .unknown("暂时无法解码音频，请重新播放")
         }
         for urlError in urlErrors {
             if let mapped = MusicError.normalizeURLError(.init(rawValue: urlError.code), helperBacked: false) {

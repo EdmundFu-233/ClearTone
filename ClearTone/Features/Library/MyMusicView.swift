@@ -53,12 +53,10 @@ struct MyMusicView: View {
                     Label(item.rawValue, systemImage: item.systemImage).tag(item)
                 }
             }
-            .pickerStyle(.segmented)
-            .padding(.horizontal, CTSpacing.xl)
-            .padding(.bottom, CTSpacing.md)
+            .ctPageTabs()
 
             if !appState.isLoggedIn {
-                LoginRequiredView(feature: "我的音乐")
+                LoginRequiredView(title: "登录后查看我的音乐", message: "同步网易云音乐中的歌单、专辑、歌手和电台")
             } else {
                 sectionBody
             }
@@ -131,7 +129,7 @@ struct MyMusicView: View {
             Spacer()
         } else if appState.userPlaylists.isEmpty {
             VStack(spacing: CTSpacing.lg) {
-                EmptyStateView(icon: "music.note.list", title: "我的歌单", message: "还没有创建歌单")
+                EmptyStateView(icon: "music.note.list", title: "还没有创建歌单", message: "新建一个歌单，整理你喜欢的歌曲")
                 if appState.canPerformWrite {
                     Button {
                         showCreatePlaylist = true
@@ -204,7 +202,7 @@ struct LikedPlaylistCard: View {
                         .foregroundStyle(.white.opacity(0.9))
                 }
 
-            Text("我喜欢的音乐")
+            Text("喜欢的音乐")
                 .font(CTTypography.bodyMedium)
                 .foregroundStyle(CTColors.textPrimary(for: colorScheme))
                 .lineLimit(2)

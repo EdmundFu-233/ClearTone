@@ -41,7 +41,6 @@ private:
 
     QScrollArea* m_chipScroll = nullptr;
     QHBoxLayout* m_chipLayout = nullptr;
-    QLabel* m_subtitle = nullptr;
     QWidget* m_host = nullptr;
     QVBoxLayout* m_hostLayout = nullptr;
 

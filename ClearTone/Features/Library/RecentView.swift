@@ -12,7 +12,7 @@ struct RecentView: View {
             HStack {
                 CTPageHeader(
                     title: L10n.Sidebar.recent,
-                    subtitle: player.recentlyPlayed.isEmpty ? "听过的歌会出现在这里。" : "最近 \(player.recentlyPlayed.count) 首",
+                    subtitle: player.recentlyPlayed.isEmpty ? "" : "\(player.recentlyPlayed.count) 首",
                     icon: "clock"
                 )
                 if !player.recentlyPlayed.isEmpty {
@@ -26,7 +26,7 @@ struct RecentView: View {
             .padding(CTSpacing.xl)
 
             if player.recentlyPlayed.isEmpty {
-                EmptyStateView(icon: "clock", title: "最近播放", message: "暂无播放记录")
+                EmptyStateView(icon: "clock", title: "还没有播放记录", message: "听过的歌曲会显示在这里")
             } else {
                 List(player.recentlyPlayed) { song in
                     SongRowView(song: song, onPlay: {

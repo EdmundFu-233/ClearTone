@@ -250,7 +250,8 @@ void AlbumDetailView::render()
     if (!m_detail.has_value()) {
         const std::optional<QString> id = AppState::shared().selectedAlbumID();
         showStatus(id.has_value() && !id->isEmpty() ? ui::statusPanel(L10n::Common::Loading, true)
-                                                    : ui::statusPanel(QStringLiteral("专辑不存在或已下架"), false));
+                                                    : ui::emptyState(QStringLiteral("找不到这张专辑"),
+            QStringLiteral("内容可能已下架")));
         return;
     }
 

@@ -503,16 +503,23 @@ public struct AppSettings: Codable, Sendable {
         /// 关窗即退出应用
         case quit = "退出应用"
 
-        public var displayName: String { rawValue }
+        /// 界面文案与 rawValue 分开：rawValue 已写进用户的设置文件，不能改。
+        public var displayName: String {
+            switch self {
+            case .keepPlaying: return "继续在后台播放"
+            case .minimizeToMenuBar: return "收起到菜单栏"
+            case .quit: return "退出澄音"
+            }
+        }
 
         var help: String {
             switch self {
             case .keepPlaying:
-                return "关闭窗口但继续在后台播放，菜单栏不出现图标（可用 ⌘⇧M 打开迷你播放器）"
+                return "音乐继续播放，可点按程序坞图标重新打开窗口"
             case .minimizeToMenuBar:
-                return "关闭窗口并在菜单栏显示图标，从那里控制播放"
+                return "音乐继续播放，可通过菜单栏图标控制"
             case .quit:
-                return "关闭窗口即完全退出（等同 ⌘Q）"
+                return "停止播放并退出应用"
             }
         }
     }

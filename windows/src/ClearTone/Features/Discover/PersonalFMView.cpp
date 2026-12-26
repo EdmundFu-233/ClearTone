@@ -95,12 +95,11 @@ PersonalFMView::PersonalFMView(QWidget* parent)
     titleLayout->setContentsMargins(0, 0, 0, 0);
     titleLayout->setSpacing(CTSpacing::Xs);
     titleLayout->addWidget(ui::titleLabel(QStringLiteral("私人 FM"), CTTypography::PageTitle, true));
-    m_subtitle = ui::secondaryLabel(QStringLiteral("根据你的口味生成 endless 流。"));
-    titleLayout->addWidget(m_subtitle);
+    titleLayout->addWidget(ui::secondaryLabel(QStringLiteral("根据你的听歌口味连续推荐")));
 
     auto* header = new QWidget(this);
     auto* headerLayout = new QHBoxLayout(header);
-    headerLayout->setContentsMargins(CTSpacing::Xl, CTSpacing::Xl, CTSpacing::Xl, 0);
+    headerLayout->setContentsMargins(CTSpacing::Xl, CTSpacing::Xl, CTSpacing::Xl, CTSpacing::Lg);
     headerLayout->addWidget(titleStack);
     headerLayout->addStretch(1);
     root->addWidget(header);
@@ -277,51 +276,29 @@ void PersonalFMView::render()
 {
     const AppState& app = AppState::shared();
     if (!app.canPerformWrite()) {
-        m_subtitle->setText(QStringLiteral("登录后使用私人 FM"));
         setHost(m_hostLayout, buildLoginRequired());
         return;
     }
     if (m_isLoading && m_songs.isEmpty()) {
-        m_subtitle->setText(QStringLiteral("正在获取推荐…"));
         setHost(m_hostLayout, ui::statusPanel(QStringLiteral("加载中…"), true));
         return;
     }
     if (m_errorMessage.has_value() && m_songs.isEmpty()) {
-        m_subtitle->setText(QStringLiteral("根据你的口味生成 endless 流。"));
         setHost(m_hostLayout, ui::errorPanel(*m_errorMessage, [this] { detach(loadAsync()); }));
         return;
     }
     if (m_songs.isEmpty() || m_index < 0 || m_index >= m_songs.size()) {
-        m_subtitle->setText(QStringLiteral("根据你的口味生成 endless 流。"));
-        setHost(m_hostLayout, ui::statusPanel(QStringLiteral("点「下一首」获取推荐"), false));
+        setHost(m_hostLayout, ui::emptyState(QStringLiteral("还没有推荐歌曲"), QString(),
+            QStringLiteral("获取推荐"), [this] { detach(loadAsync()); }));
         return;
     }
-    m_subtitle->setText(QStringLiteral("本批 %1 首 · 第 %2 首").arg(m_songs.size()).arg(m_index + 1));
     setHost(m_hostLayout, buildCurrentPanel(m_songs[m_index]));
 }
 
 QWidget* PersonalFMView::buildLoginRequired()
 {
-    auto* panel = new QWidget();
-    auto* layout = new QVBoxLayout(panel);
-    layout->setContentsMargins(0, 60, 0, 60);
-    layout->setSpacing(CTSpacing::Md);
-    layout->setAlignment(Qt::AlignCenter);
-
-    auto* title = ui::titleLabel(QStringLiteral("登录后使用私人 FM"), CTTypography::SectionTitle, true);
-    title->setAlignment(Qt::AlignCenter);
-    layout->addWidget(title, 0, Qt::AlignHCenter);
-
-    auto* hint = ui::secondaryLabel(QStringLiteral("私人 FM 属于账号数据，扫码登录后即可使用。"));
-    hint->setAlignment(Qt::AlignCenter);
-    layout->addWidget(hint, 0, Qt::AlignHCenter);
-
-    auto* login = ui::accentButton(QStringLiteral("扫码登录"));
-    connect(login, &QPushButton::clicked, this, [] {
-        AppState::shared().setIsLoginPresented(true);
-    });
-    layout->addWidget(login, 0, Qt::AlignHCenter);
-    return panel;
+    return ui::loginRequired(QStringLiteral("登录后收听私人 FM"),
+        QStringLiteral("根据你的听歌口味连续推荐歌曲"));
 }
 
 QWidget* PersonalFMView::buildCurrentPanel(const Song& song)
@@ -384,7 +361,7 @@ QWidget* PersonalFMView::buildCurrentPanel(const Song& song)
     connect(like, &QPushButton::clicked, this, [this, current] { detach(toggleLikeAsync(current)); });
     actionsLayout->addWidget(like);
 
-    auto* dislike = ui::ghostButton(QStringLiteral("不喜欢"));
+    auto* dislike = ui::ghostButton(QStringLiteral("不感兴趣"));
     dislike->setEnabled(AppState::shared().canPerformWrite()
         && current.source == SongSource::Netease);
     connect(dislike, &QPushButton::clicked, this, [this, current] { detach(dislikeAsync(current)); });

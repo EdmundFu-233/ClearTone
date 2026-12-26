@@ -26,45 +26,51 @@ struct QueuePanelView: View {
                     Text(L10n.Common.queue)
                         .font(CTTypography.sectionTitle)
                         .accessibilityAddTraits(.isHeader)
-                    Group {
-                        if filtering {
-                            Text("匹配 \(rows.count) / \(player.queue.count) 首")
-                        } else if player.queue.currentItem != nil {
-                            Text("当前 \(player.queue.currentIndex + 1) / \(player.queue.count) 首")
-                        } else {
-                            Text("\(player.queue.count) 首")
+                    if !player.queue.isEmpty {
+                        Group {
+                            if filtering {
+                                Text("匹配 \(rows.count) / \(player.queue.count) 首")
+                            } else if player.queue.currentItem != nil {
+                                Text("当前 \(player.queue.currentIndex + 1) / \(player.queue.count) 首")
+                            } else {
+                                Text("\(player.queue.count) 首")
+                            }
                         }
+                        .font(CTTypography.caption)
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
                     }
-                    .font(CTTypography.caption)
-                    .monospacedDigit()
-                    .foregroundStyle(.secondary)
                 }
                 Spacer()
-                Button {
-                    query = ""
-                    searchFocused = false
-                    locateRequest += 1
-                } label: {
-                    Image(systemName: "scope").frame(width: 24, height: 24)
+                if !player.queue.isEmpty {
+                    Button {
+                        query = ""
+                        searchFocused = false
+                        locateRequest += 1
+                    } label: {
+                        Image(systemName: "scope").frame(width: 24, height: 24).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(.secondary)
+                    .disabled(player.queue.currentItem == nil)
+                    .help(filtering ? "清除筛选并定位当前曲目" : "定位当前曲目")
+                    .accessibilityLabel("定位当前曲目")
+                    Button("清空…") {
+                        clearSnapshot = player.queue.items
+                        confirmingClear = true
+                    }
+                    .accessibilityLabel("清空播放队列")
+                    .disabled(filtering)
                 }
-                .buttonStyle(.borderless)
-                .disabled(player.queue.currentItem == nil)
-                .help(filtering ? "清除筛选并定位当前曲目" : "定位当前曲目")
-                .accessibilityLabel("定位当前曲目")
-                Button("清空…") {
-                    clearSnapshot = player.queue.items
-                    confirmingClear = true
-                }
-                    .accessibilityLabel("清空队列")
-                    .disabled(player.queue.isEmpty || filtering)
                 Button {
                     appState.showQueue = false
                 } label: {
-                    Image(systemName: "xmark").frame(width: 24, height: 24)
+                    Image(systemName: "xmark").frame(width: 24, height: 24).contentShape(Rectangle())
                 }
-                .buttonStyle(.borderless)
-                .help("关闭队列")
-                .accessibilityLabel("关闭队列")
+                .buttonStyle(.plain)
+                .foregroundStyle(.secondary)
+                .help("关闭播放队列")
+                .accessibilityLabel("关闭播放队列")
                 .focused($closeFocused)
             }
             .padding(CTSpacing.lg)
@@ -82,7 +88,7 @@ struct QueuePanelView: View {
                     if !query.isEmpty {
                         Button { query = "" } label: { Image(systemName: "xmark.circle.fill") }
                             .buttonStyle(.borderless)
-                            .accessibilityLabel("清除搜索")
+                            .accessibilityLabel("清除搜索内容")
                     }
                 }
                 .padding(CTSpacing.sm)
@@ -94,7 +100,7 @@ struct QueuePanelView: View {
 
             // 队列列表
             if player.queue.isEmpty {
-                EmptyStateView(icon: "list.bullet", title: "队列为空", message: "添加歌曲开始播放")
+                EmptyStateView(icon: "list.bullet", title: "播放队列为空", message: "播放歌曲或歌单后会显示在这里")
             } else if rows.isEmpty {
                 EmptyStateView(icon: "magnifyingglass", title: "没有匹配的歌曲", message: "试试其他歌名、歌手或专辑")
             } else {

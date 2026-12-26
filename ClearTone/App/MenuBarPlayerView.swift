@@ -31,11 +31,11 @@ struct MenuBarPlayerView: View {
                     .lineLimit(1)
 
                 if player.playbackState.isBuffering {
-                    Text("缓冲中…")
+                    Text("正在缓冲…")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                 } else if player.isRateAdjusted {
-                    Text("倍速 \(player.playbackRateLabel)")
+                    Text("播放速度 \(player.playbackRateLabel)")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                 }

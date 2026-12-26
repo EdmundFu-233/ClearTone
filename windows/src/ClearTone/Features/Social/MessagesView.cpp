@@ -241,10 +241,11 @@ MessagesView::MessagesView(QWidget* parent)
     titleLayout->setContentsMargins(0, 0, 0, 0);
     titleLayout->setSpacing(CTSpacing::Xs);
     titleLayout->addWidget(ui::titleLabel(QStringLiteral("消息"), CTTypography::PageTitle, true));
-    titleLayout->addWidget(ui::secondaryLabel(QStringLiteral("评论、回复与私信都在这里。")));
+    titleLayout->addWidget(ui::secondaryLabel(QStringLiteral("通知、私信与评论")));
 
     auto* refresh = ui::ghostButton(QStringLiteral("刷新"));
     connect(refresh, &QPushButton::clicked, this, [this] { refreshCurrentTab(); });
+    m_refreshButton = refresh;
 
     auto* header = new QWidget(this);
     auto* headerLayout = new QHBoxLayout(header);
@@ -485,6 +486,7 @@ void MessagesView::render()
     clearLayout(m_tabsLayout);
     clearLayout(m_contentLayout);
 
+    m_refreshButton->setVisible(AppState::shared().canPerformWrite());
     if (!AppState::shared().canPerformWrite()) {
         m_tabsHost->hide();
         m_contentLayout->addWidget(buildLoginRequired());
@@ -510,30 +512,15 @@ void MessagesView::render()
 
 QWidget* MessagesView::buildLoginRequired()
 {
-    auto* panel = new QWidget();
-    auto* layout = new QVBoxLayout(panel);
-    layout->setContentsMargins(0, 60, 0, 60);
-    layout->setSpacing(CTSpacing::Md);
-    layout->setAlignment(Qt::AlignCenter);
-
-    auto* hint = new QLabel(QStringLiteral("登录后查看通知与私信"));
-    hint->setStyleSheet(QStringLiteral("color: %1;").arg(CTColors::textSecondary().name()));
-    hint->setAlignment(Qt::AlignCenter);
-    layout->addWidget(hint, 0, Qt::AlignHCenter);
-
-    auto* login = ui::accentButton(QStringLiteral("去登录"));
-    connect(login, &QPushButton::clicked, this, [] {
-        AppState::shared().setIsLoginPresented(true);
-    });
-    layout->addWidget(login, 0, Qt::AlignHCenter);
-    return panel;
+    return ui::loginRequired(QStringLiteral("登录后查看消息"),
+        QStringLiteral("通知、私信和你发表的评论都会显示在这里"));
 }
 
 QWidget* MessagesView::buildTabRow()
 {
     auto* row = new QWidget();
     auto* layout = new QHBoxLayout(row);
-    layout->setContentsMargins(CTSpacing::Xl, 0, CTSpacing::Xl, 0);
+    layout->setContentsMargins(0, 0, 0, 0);
     layout->setSpacing(CTSpacing::Sm);
 
     auto makeTab = [this](MessageTab tab, const QString& text) {
@@ -561,7 +548,8 @@ QWidget* MessagesView::buildNoticesPane()
     if (m_noticesError.has_value()) {
         return ui::errorPanel(*m_noticesError, [this] { detach(loadNoticesAsync()); });
     }
-    if (m_notices.isEmpty()) return ui::statusPanel(QStringLiteral("暂无内容"), false);
+    if (m_notices.isEmpty()) return ui::emptyState(QStringLiteral("暂无通知"),
+            QStringLiteral("有人回复或点赞时会显示在这里"));
 
     auto* container = new QWidget();
     auto* layout = new QVBoxLayout(container);
@@ -584,7 +572,8 @@ QWidget* MessagesView::buildConversationsPane()
     if (m_conversationsError.has_value()) {
         return ui::errorPanel(*m_conversationsError, [this] { detach(loadConversationsAsync()); });
     }
-    if (m_conversations.isEmpty()) return ui::statusPanel(QStringLiteral("暂无内容"), false);
+    if (m_conversations.isEmpty()) return ui::emptyState(QStringLiteral("暂无私信"),
+            QStringLiteral("收到的私信会显示在这里"));
 
     auto* container = new QWidget();
     auto* layout = new QVBoxLayout(container);
@@ -631,13 +620,14 @@ QWidget* MessagesView::buildConversationDetail()
             detach(openConversationAsync(conversation));
         }), 1);
     } else if (m_messages.isEmpty()) {
-        layout->addWidget(ui::statusPanel(QStringLiteral("暂无内容"), false), 1);
+        layout->addWidget(ui::emptyState(QStringLiteral("暂无消息"),
+            QStringLiteral("这个会话还没有内容")), 1);
     } else {
         layout->addWidget(buildMessageBubbles(), 1);
     }
 
     layout->addWidget(ui::separator());
-    auto* note = ui::secondaryLabel(QStringLiteral("发送私信依赖网易云的反作弊校验，当前版本仅支持阅读"));
+    auto* note = ui::secondaryLabel(QStringLiteral("暂不支持发送私信，请前往网易云音乐 App 回复"));
     note->setWordWrap(true);
     note->setContentsMargins(CTSpacing::Lg, CTSpacing::Md, CTSpacing::Lg, CTSpacing::Md);
     layout->addWidget(note);
@@ -697,7 +687,8 @@ QWidget* MessagesView::buildMyCommentsPane()
     if (m_myCommentsError.has_value()) {
         return ui::errorPanel(*m_myCommentsError, [this] { detach(loadMyCommentsAsync()); });
     }
-    if (m_myComments.isEmpty()) return ui::statusPanel(QStringLiteral("暂无内容"), false);
+    if (m_myComments.isEmpty()) return ui::emptyState(QStringLiteral("还没有评论"),
+            QStringLiteral("你在网易云音乐发表的评论会显示在这里"));
 
     auto* container = new QWidget();
     auto* layout = new QVBoxLayout(container);

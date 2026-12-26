@@ -39,7 +39,6 @@ private:
     QWidget* buildLoginRequired();
     QWidget* buildCurrentPanel(const Song& song);
 
-    QLabel* m_subtitle = nullptr;
     QWidget* m_host = nullptr;
     QVBoxLayout* m_hostLayout = nullptr;
 

@@ -33,7 +33,7 @@ struct SearchView: View {
                     onClose: closeAssist,
                     store: assist
                 )
-                .padding(.horizontal, CTSpacing.lg)
+                .padding(.horizontal, CTSpacing.xl)
                 .frame(maxHeight: .infinity, alignment: .top)
             } else if session.isLoading {
                 ProgressView("正在搜索…")
@@ -66,7 +66,7 @@ struct SearchView: View {
                 EmptyStateView(
                     icon: "magnifyingglass",
                     title: "搜索音乐",
-                    message: "输入关键词搜索歌曲、歌手、专辑或歌单"
+                    message: "输入歌曲、歌手、专辑或歌单名称"
                 )
             }
         }
@@ -128,7 +128,7 @@ struct SearchView: View {
                         Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel("清空搜索")
+                    .accessibilityLabel("清除搜索内容")
                 }
             }
             .padding(CTSpacing.md)
@@ -139,7 +139,8 @@ struct SearchView: View {
                 .controlSize(.large)
                 .disabled(session.keyword.isEmpty || (session.isLoading && !session.hasUnsubmittedDraft))
         }
-        .padding(CTSpacing.lg)
+        .padding(.horizontal, CTSpacing.xl)
+        .padding(.vertical, CTSpacing.lg)
         .task { await assist.loadHotTerms() }
     }
 
@@ -151,9 +152,7 @@ struct SearchView: View {
                 Text(type.rawValue).tag(type)
             }
         }
-        .pickerStyle(.segmented)
-        .padding(.horizontal, CTSpacing.lg)
-        .padding(.bottom, CTSpacing.md)
+        .ctPageTabs()
         .onChange(of: searchType) { _, _ in
             if !session.keyword.isEmpty { submit() }
         }
@@ -261,9 +260,9 @@ struct SearchResultList: View {
                 } else if result.hasMore {
                     VStack(spacing: CTSpacing.sm) {
                         if result.lastPageWasDuplicate {
-                            Text("本页结果均已显示").foregroundStyle(.secondary)
+                            Text("这一页没有新的结果").foregroundStyle(.secondary)
                         }
-                        Button(result.lastPageWasDuplicate ? "继续下一页" : "加载更多", action: onLoadMore)
+                        Button(result.lastPageWasDuplicate ? "查看下一页" : "加载更多", action: onLoadMore)
                     }.padding(CTSpacing.md)
                 }
             }
@@ -356,7 +355,7 @@ struct SongRowView: View {
                 .disabled(!appState.canPerformWrite || appState.isLikeWriteCoolingDown)
                 .opacity(appState.isLoggedIn ? (appState.isLikeWriteCoolingDown ? 0.4 : 1) : 0.4)
                 .help(heartHelpText)
-                .accessibilityLabel(isLiked ? "取消收藏" : "收藏")
+                .accessibilityLabel(isLiked ? "取消喜欢" : "喜欢")
             }
 
             // 时长
@@ -405,11 +404,11 @@ struct SongRowView: View {
     private var songContextMenu: some View {
         Button("立即播放") { onPlay() }.disabled(!song.isPlayable)
         Button("下一首播放") { player.insertNext(song) }
-        Button("添加到队列") { player.appendToQueue(song) }
+        Button("加入队列") { player.appendToQueue(song) }
 
         if song.source == .netease {
             Divider()
-            Button(isLiked ? "取消收藏" : "收藏到喜欢的音乐") {
+            Button(isLiked ? "取消喜欢" : "喜欢") {
                 Task { await appState.toggleLike(song) }
             }
             .disabled(!appState.canPerformWrite)
@@ -422,13 +421,13 @@ struct SongRowView: View {
     }
 
     private var heartHelpText: String {
-        guard appState.isLoggedIn else { return "登录后可收藏" }
+        guard appState.isLoggedIn else { return "登录后可添加到喜欢的音乐" }
         if appState.isLikeWriteCoolingDown {
             // 必须写清「这是限流、别再点」——否则用户只会以为 App 卡住，
             // 然后继续点，把限流窗口越拖越长
-            return "网易云正在限流，请 \(appState.likeCooldownRemaining) 秒后再试（连点会更糟）"
+            return "操作太频繁，请 \(appState.likeCooldownRemaining) 秒后再试"
         }
-        return isLiked ? "取消收藏" : "收藏到喜欢的音乐"
+        return isLiked ? "取消喜欢" : "喜欢"
     }
 
     private func formatDuration(_ duration: TimeInterval) -> String {
@@ -501,8 +500,11 @@ struct ErrorView: View {
     var body: some View {
         VStack(spacing: CTSpacing.lg) {
             Image(systemName: "exclamationmark.triangle")
-                .font(.system(size: 48))
-                .foregroundStyle(CTColors.accent(for: colorScheme))
+                .font(.system(size: 44))
+                .foregroundStyle(CTColors.textSecondary(for: colorScheme).opacity(0.5))
+            Text("加载失败")
+                .font(CTTypography.sectionTitle)
+                .foregroundStyle(CTColors.textPrimary(for: colorScheme))
             Text(message)
                 .font(CTTypography.body)
                 .foregroundStyle(CTColors.textSecondary(for: colorScheme))
@@ -522,9 +524,9 @@ struct EmptyStateView: View {
     @Environment(\.colorScheme) var colorScheme
 
     var body: some View {
-        VStack(spacing: CTSpacing.lg) {
+        VStack(spacing: CTSpacing.md) {
             Image(systemName: icon)
-                .font(.system(size: 48))
+                .font(.system(size: 44))
                 .foregroundStyle(CTColors.textSecondary(for: colorScheme).opacity(0.5))
             Text(title)
                 .font(CTTypography.sectionTitle)

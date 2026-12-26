@@ -28,9 +28,9 @@ enum ReleaseChecker {
         var errorDescription: String? {
             switch self {
             case .http(let status):
-                return status == 404 ? "还没有发布过安装包。" : "检查更新失败（HTTP \(status)），请稍后重试。"
+                return status == 404 ? "暂时没有可下载的版本。" : "检查更新失败（HTTP \(status)），请稍后重试。"
             case .malformed:
-                return "检查更新失败：无法解析发布信息。"
+                return "无法读取版本信息，请稍后重试。"
             }
         }
     }

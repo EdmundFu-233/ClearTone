@@ -20,7 +20,7 @@ struct DiscoverView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: CTSpacing.xl) {
-                Text("发现音乐").font(CTTypography.pageTitle).accessibilityAddTraits(.isHeader)
+                CTPageHeader(title: "发现音乐", subtitle: "每日推荐与精选歌单", icon: "music.note.house")
 
                 // 每日推荐（30 首）
                 dailySection
@@ -30,7 +30,7 @@ struct DiscoverView: View {
                         if feed.items.isEmpty { Text("暂无每日推荐").foregroundStyle(.secondary) }
                     }
                 } else {
-                    Button("登录以查看每日推荐") { appState.isLoginPresented = true }
+                    loginCard
                 }
 
                 // 推荐歌单
@@ -56,11 +56,30 @@ struct DiscoverView: View {
         await daily.load(for: context) { try await provider.fetchDailyRecommendSongs() }
     }
 
+    private var loginCard: some View {
+        HStack(spacing: CTSpacing.lg) {
+            VStack(alignment: .leading, spacing: CTSpacing.xs) {
+                Text("登录后查看每日推荐")
+                    .font(CTTypography.bodyMedium)
+                    .foregroundStyle(CTColors.textPrimary(for: colorScheme))
+                Text("每天 30 首根据你的口味挑选的歌曲，并同步你的歌单")
+                    .font(CTTypography.caption)
+                    .foregroundStyle(CTColors.textSecondary(for: colorScheme))
+            }
+            Spacer(minLength: 0)
+            Button("登录") { appState.isLoginPresented = true }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.large)
+        }
+        .padding(CTSpacing.lg)
+        .background(CTColors.panel(for: colorScheme), in: RoundedRectangle(cornerRadius: CTRadius.large))
+    }
+
     @ViewBuilder
     private func status<Content: View>(
         loading: Bool, error: MusicError?, retry: @escaping () -> Void, @ViewBuilder empty: () -> Content
     ) -> some View {
-        if loading { ProgressView("正在加载…") }
+        if loading { ProgressView("加载中…") }
         else if let error {
             HStack {
                 Text(error.userFacingMessage).foregroundStyle(.secondary)
@@ -145,7 +164,7 @@ struct DiscoverView: View {
                     }
                     .scrollIndicators(.visible)
                     .defaultScrollAnchor(.leading)
-                    .help("横向滚动查看全部推荐，或用右上角的 ‹ › 翻页")
+                    .help("左右滚动查看更多，或使用右上角的翻页按钮")
                 }
             }
         }
@@ -187,7 +206,7 @@ struct DiscoverView: View {
             status(loading: feed.isLoading, error: feed.error, retry: { playlistRetry = UUID() }) {
                 if feed.items.isEmpty { Text("暂无推荐歌单").foregroundStyle(.secondary) }
             }
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 160), spacing: CTSpacing.lg)], spacing: CTSpacing.lg) {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 160), spacing: CTSpacing.lg, alignment: .top)], spacing: CTSpacing.xl) {
                 ForEach(feed.items) { playlist in
                     PlaylistCardView(playlist: playlist) {
                         appState.openPlaylist(playlist.id)
@@ -287,7 +306,7 @@ struct DailySongCard: View {
                     }
                     .buttonStyle(.plain)
                     .disabled(!appState.canPerformWrite || appState.isLikeWriteCoolingDown)
-                    .accessibilityLabel(isLiked ? "取消收藏" : "收藏")
+                    .accessibilityLabel(isLiked ? "取消喜欢" : "喜欢")
                 }
                 Spacer(minLength: 0)
                 Text(Self.format(song.duration))
@@ -310,15 +329,15 @@ struct DailySongCard: View {
         .contextMenu {
             Button("立即播放") { onPlay() }.disabled(!song.isPlayable)
             Button("下一首播放") { player.insertNext(song) }
-            Button("添加到队列") { player.appendToQueue(song) }
+            Button("加入队列") { player.appendToQueue(song) }
             if song.source == .netease {
                 Divider()
-                Button(isLiked ? "取消收藏" : "收藏到喜欢的音乐") {
+                Button(isLiked ? "取消喜欢" : "喜欢") {
                     Task { await appState.toggleLike(song) }
                 }
                 .disabled(!appState.canPerformWrite)
                 if let onDislike {
-                    Button("不喜欢这首歌", action: onDislike)
+                    Button("不感兴趣", action: onDislike)
                         .disabled(!appState.canPerformWrite)
                 }
                 Button("查看评论") { appState.openComments(for: song) }
@@ -352,21 +371,22 @@ struct PlaylistCardView: View {
                     .fill(CTColors.overlay(for: colorScheme))
                     .overlay(Image(systemName: "music.note.list").foregroundStyle(.secondary))
             }
-            .frame(height: 180)
-            .clipped()
-            .cornerRadius(CTRadius.medium)
+            .frame(minWidth: 0, maxWidth: .infinity)
+            .aspectRatio(1, contentMode: .fit)
+            .clipShape(RoundedRectangle(cornerRadius: CTRadius.medium))
 
             Text(playlist.name)
                 .font(CTTypography.bodyMedium)
                 .foregroundStyle(CTColors.textPrimary(for: colorScheme))
                 .lineLimit(2)
+                .multilineTextAlignment(.leading)
 
             Text("\(playlist.trackCount) 首")
                 .font(CTTypography.caption)
                 .foregroundStyle(CTColors.textSecondary(for: colorScheme))
         }
-        .padding(CTSpacing.md)
-        .background(CTColors.panel(for: colorScheme), in: RoundedRectangle(cornerRadius: CTRadius.large))
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel("打开歌单：\(playlist.name)")

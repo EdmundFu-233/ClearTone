@@ -100,7 +100,6 @@ private:
     QSlider* m_volume = nullptr;
     QLabel* m_currentTimeText = nullptr;
     QLabel* m_durationText = nullptr;
-    QPushButton* m_closeButton = nullptr;
 
     QPushButton* m_translationToggle = nullptr;
     QPushButton* m_romanizationToggle = nullptr;

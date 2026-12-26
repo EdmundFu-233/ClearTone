@@ -31,7 +31,7 @@ struct SearchResultSummary: View {
             if result.hasMore && result.totalCount > count {
                 Text("已加载 \(count) / \(result.totalCount)")
             } else {
-                Text("已加载 \(count) 项")
+                Text("已加载 \(count) 条")
             }
         }
         .monospacedDigit()

@@ -181,11 +181,11 @@ DiscoverView::DiscoverView(QWidget* parent)
     titleLayout->setContentsMargins(0, 0, 0, 0);
     titleLayout->setSpacing(CTSpacing::Xs);
     titleLayout->addWidget(ui::titleLabel(QStringLiteral("发现音乐"), CTTypography::PageTitle, true));
-    titleLayout->addWidget(ui::secondaryLabel(QStringLiteral("为今天，找到合适的旋律。")));
+    titleLayout->addWidget(ui::secondaryLabel(QStringLiteral("每日推荐、歌单与电台")));
 
     auto* header = new QWidget(this);
     auto* headerLayout = new QHBoxLayout(header);
-    headerLayout->setContentsMargins(0, CTSpacing::Sm, 0, 0);
+    headerLayout->setContentsMargins(0, 0, 0, 0);
     headerLayout->addWidget(titleStack);
     headerLayout->addStretch(1);
     auto* fm = ui::ghostButton(QStringLiteral("私人 FM"));
@@ -198,11 +198,11 @@ DiscoverView::DiscoverView(QWidget* parent)
     connect(m_dailyPlayAll, &QPushButton::clicked, this, [this] {
         if (!m_dailySongs.isEmpty()) PlayerController::shared().playSongs(m_dailySongs, 0);
     });
-    m_dailyListToggle = ui::ghostButton(QStringLiteral("以列表呈现"));
+    m_dailyListToggle = ui::ghostButton(QStringLiteral("列表"));
     m_dailyListToggle->setObjectName(QStringLiteral("ctDailyListToggle"));
     m_dailyListToggle->setCheckable(true);
     connect(m_dailyListToggle, &QPushButton::toggled, this, [this](bool checked) {
-        m_dailyListToggle->setText(checked ? QStringLiteral("以卡片呈现") : QStringLiteral("以列表呈现"));
+        m_dailyListToggle->setText(checked ? QStringLiteral("卡片") : QStringLiteral("列表"));
         renderDaily();
     });
     auto* dailyActions = new QWidget();
@@ -234,7 +234,7 @@ DiscoverView::DiscoverView(QWidget* parent)
 
     auto* body = new QWidget(this);
     auto* bodyLayout = new QVBoxLayout(body);
-    bodyLayout->setContentsMargins(CTSpacing::Xl, CTSpacing::Sm, CTSpacing::Xl, CTSpacing::Xl);
+    bodyLayout->setContentsMargins(CTSpacing::Xl, CTSpacing::Xl, CTSpacing::Xl, CTSpacing::Xl);
     bodyLayout->setSpacing(CTSpacing::Lg);
     bodyLayout->addWidget(header);
     bodyLayout->addWidget(buildSection(QStringLiteral("每日推荐"), m_dailyHost, dailyActions));
@@ -451,11 +451,11 @@ void DiscoverView::renderDaily()
     m_dailyPlayAll->setEnabled(!m_dailySongs.isEmpty());
     m_dailyPlayAll->setText(m_dailySongs.isEmpty()
             ? QStringLiteral("播放全部")
-            : QStringLiteral("播放全部 (%1)").arg(m_dailySongs.size()));
+            : QStringLiteral("播放全部（%1）").arg(m_dailySongs.size()));
 
     if (!AppState::shared().isLoggedIn()) {
         auto* panel = new QFrame();
-        panel->setObjectName(QStringLiteral("ctStatusPanel"));
+        panel->setObjectName(QStringLiteral("ctPromptCard"));
         auto* layout = new QHBoxLayout(panel);
         layout->setContentsMargins(20, 14, 20, 14);
         layout->setSpacing(16);
@@ -463,12 +463,12 @@ void DiscoverView::renderDaily()
         auto* lines = new QVBoxLayout(text);
         lines->setContentsMargins(0, 0, 0, 0);
         lines->setSpacing(6);
-        lines->addWidget(ui::titleLabel(QStringLiteral("遇见更懂你的音乐"), 18, true));
-        auto* description = ui::secondaryLabel(QStringLiteral("登录网易云账号，收听每日推荐，同步你的收藏。"));
+        lines->addWidget(ui::titleLabel(QStringLiteral("登录后查看每日推荐"), CTTypography::SectionTitle, true));
+        auto* description = ui::secondaryLabel(QStringLiteral("每天根据你的听歌口味更新，并同步喜欢的音乐和歌单"));
         description->setWordWrap(true);
         lines->addWidget(description);
         layout->addWidget(text, 1);
-        auto* login = ui::accentButton(QStringLiteral("登录账号"));
+        auto* login = ui::accentButton(QStringLiteral("登录"));
         connect(login, &QPushButton::clicked, this, [] { AppState::shared().setIsLoginPresented(true); });
         layout->addWidget(login);
         setHost(m_dailyLayout, panel);
@@ -503,7 +503,7 @@ void DiscoverView::renderDailyPlaylists()
     m_dailyPlaylistsHost->parentWidget()->setVisible(AppState::shared().isLoggedIn());
     if (!AppState::shared().isLoggedIn()) {
         setHost(m_dailyPlaylistsLayout,
-            ui::statusPanel(QStringLiteral("登录后查看每日推荐歌单"), false));
+            ui::statusPanel(QStringLiteral("登录后显示推荐歌单"), false));
         return;
     }
     setHost(m_dailyPlaylistsLayout,
@@ -571,7 +571,7 @@ QWidget* DiscoverView::buildSongStrip(const QList<Song>& songs, bool allowDislik
         }
         if (allowDislike && song.source == SongSource::Netease) {
             auto* dislike = ui::linkButton(QStringLiteral("✕"), [this, song] { detach(dislikeDailyAsync(song)); });
-            dislike->setToolTip(QStringLiteral("不喜欢这首歌"));
+            dislike->setToolTip(QStringLiteral("不感兴趣"));
             dislike->setEnabled(AppState::shared().canPerformWrite()
                 && !m_dailyDislikesInFlight.contains(song.id));
             metaLayout->addWidget(dislike);

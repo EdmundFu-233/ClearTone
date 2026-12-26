@@ -8,7 +8,6 @@ struct SettingsView: View {
     @EnvironmentObject var helper: HelperProcessManager
     @ObservedObject private var audioCache = AudioCacheManager.shared
     @Environment(\.colorScheme) var colorScheme
-    @State private var showAPIConfig = false
     @State private var isCheckingUpdates = false
     @State private var updateMessage: String?
     @State private var updatePageURL: URL?
@@ -24,239 +23,181 @@ struct SettingsView: View {
     private var autoQualityLabel: String {
         let resolved = SongQualityPolicy.defaultLevel(isVIP: player.isAccountVIP)
         return player.isAccountVIP
-            ? "自动（VIP → \(resolved.rawValue)）"
+            ? "自动（VIP \(resolved.rawValue)）"
             : "自动（\(resolved.rawValue)）"
     }
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: CTSpacing.xl) {
-                Text(L10n.Common.settings)
-                    .font(CTTypography.pageTitle)
-                    .foregroundStyle(CTColors.textPrimary(for: colorScheme))
+                CTPageHeader(title: L10n.Common.settings, subtitle: "", icon: "gearshape")
 
-                // 外观
-                SettingsSection(title: L10n.Settings.appearance) {
-                    Picker(L10n.Settings.theme, selection: $settings.settings.themeMode) {
-                        ForEach(CTThemeMode.allCases, id: \.self) { mode in
-                            Text(mode.rawValue).tag(mode)
+                SettingsSection(title: "账号") {
+                    SettingsRow(accountTitle) {
+                        if appState.isLoggedIn {
+                            Button("退出登录") { Task { await appState.performLogout() } }
+                        } else {
+                            Button("登录") { appState.isLoginPresented = true }
                         }
                     }
-                    .pickerStyle(.segmented)
                 }
 
-                // 播放
-                SettingsSection(title: L10n.Settings.playback) {
-                    Toggle(L10n.Settings.resumePlayback, isOn: $settings.settings.resumePlaybackOnLaunch)
-                    Text(L10n.Settings.resumePlaybackHint)
-                        .font(CTTypography.caption)
-                        .foregroundStyle(CTColors.textSecondary(for: colorScheme))
-
-                    // 不用 allCases：那会把 `.unknown`（此处代表「自动」）
-                    // 渲染成一个叫「未知」的选项。
-                    Picker(L10n.Settings.quality, selection: $settings.settings.preferredQuality) {
-                        Text(autoQualityLabel).tag(SongQualityPolicy.autoLevel)
-                        ForEach(SongQualityPolicy.selectableLevels, id: \.self) { level in
-                            Text(level.rawValue).tag(level)
+                SettingsSection(title: L10n.Settings.appearance) {
+                    SettingsRow(L10n.Settings.theme) {
+                        Picker(L10n.Settings.theme, selection: $settings.settings.themeMode) {
+                            ForEach(CTThemeMode.allCases, id: \.self) { mode in
+                                Text(mode.rawValue).tag(mode)
+                            }
                         }
+                        .pickerStyle(.segmented)
                     }
-                    .onChange(of: settings.settings.preferredQuality) { newValue in
-                        // 统一入口：同步到播放器并对当前歌曲立即按新音质重新拉流
-                        player.setRequestedQuality(newValue)
-                    }
-                    Text("默认音质。只对「本地没有缓存、必须走在线流」时生效；要让某一首固定用某个音质（并跳过缓存），在播放栏或正在播放页点音源标签。选「自动」时按账号会员状态决定：有 VIP 走无损，否则走极高。")
-                        .font(CTTypography.caption)
-                        .foregroundStyle(CTColors.textSecondary(for: colorScheme))
-
                     Divider()
-
-                    Toggle("缓存播放的音乐（128kbps OPUS）", isOn: $settings.settings.audioCacheEnabled)
-                        .onChange(of: settings.settings.audioCacheEnabled) { _, newValue in
-                            AudioCacheManager.shared.isEnabled = newValue
+                    SettingsRow(L10n.Settings.spectrum) {
+                        Picker(L10n.Settings.spectrum, selection: $settings.settings.spectrumMode) {
+                            ForEach(AppSettings.SpectrumMode.allCases, id: \.self) { mode in
+                                Text(mode.rawValue).tag(mode)
+                            }
                         }
-                    Text("听过的网易云歌曲会转成 128kbps OPUS 缓存，再次播放优先使用缓存（默认走缓存，秒开）；受约束 VBR，实际平均码率随内容浮动。单条缓存最多保留 7 天，过期后重新拉流。每条缓存的码率低于无损档，想听无损/Hi-Res 时在播放栏或正在播放页点音源标签，给这一首指定音质，那次就走网易源、不吃缓存。")
-                        .font(CTTypography.caption)
-                        .foregroundStyle(CTColors.textSecondary(for: colorScheme))
+                    }
+                    Divider()
+                    SettingsRow("动画性能", hint: "选择「节能」可减少正在播放页背景动画的耗电。") {
+                        Picker("动画性能", selection: $settings.settings.performanceMode) {
+                            ForEach(AppSettings.PerformanceMode.allCases, id: \.self) { mode in
+                                Text(mode.rawValue).tag(mode)
+                            }
+                        }
+                    }
+                }
 
-                    HStack {
-                        Text("缓存占用：\(audioCache.formattedTotalSize)")
-                            .font(CTTypography.caption)
+                SettingsSection(title: L10n.Settings.playback) {
+                    SettingsRow("默认音质", hint: "「自动」会为 VIP 账号选择无损，其他账号选择极高。也可以在播放栏为单首歌曲选择音质。") {
+                        // 不用 allCases：那会把 `.unknown`（此处代表「自动」）
+                        // 渲染成一个叫「未知」的选项。
+                        Picker("默认音质", selection: $settings.settings.preferredQuality) {
+                            Text(autoQualityLabel).tag(SongQualityPolicy.autoLevel)
+                            ForEach(SongQualityPolicy.selectableLevels, id: \.self) { level in
+                                Text(level.rawValue).tag(level)
+                            }
+                        }
+                        .onChange(of: settings.settings.preferredQuality) { newValue in
+                            // 统一入口：同步到播放器并对当前歌曲立即按新音质重新拉流
+                            player.setRequestedQuality(newValue)
+                        }
+                    }
+                    Divider()
+                    SettingsRow(L10n.Settings.resumePlayback, hint: L10n.Settings.resumePlaybackHint) {
+                        Toggle(L10n.Settings.resumePlayback, isOn: $settings.settings.resumePlaybackOnLaunch)
+                    }
+                    Divider()
+                    SettingsRow(L10n.Settings.lyricOffset, hint: "歌词与声音不同步时，可在正在播放页调整。") {
+                        Text(offsetDescription)
                             .foregroundStyle(CTColors.textSecondary(for: colorScheme))
-                        Spacer()
+                            .monospacedDigit()
+                    }
+                }
+
+                SettingsSection(title: "缓存") {
+                    SettingsRow("缓存播放过的歌曲",
+                                hint: "再次播放时打开更快，也更省流量。缓存音质为 128 kbps，保留 7 天。为歌曲单独选择音质时会在线播放，不使用缓存。") {
+                        Toggle("缓存播放过的歌曲", isOn: $settings.settings.audioCacheEnabled)
+                            .onChange(of: settings.settings.audioCacheEnabled) { _, newValue in
+                                AudioCacheManager.shared.isEnabled = newValue
+                            }
+                    }
+                    Divider()
+                    SettingsRow("已使用 \(audioCache.formattedTotalSize)") {
                         Button("清除缓存") { audioCache.clearAll() }
-                            .buttonStyle(.borderless)
                             .disabled(audioCache.totalCacheBytes == 0)
                     }
                 }
 
-                // 账号凭据
-                SettingsSection(title: "登录凭据") {
-                    Picker("保存位置", selection: Binding(
-                        get: { KeychainStore.storageMode },
-                        set: { newValue in
-                            KeychainStore.storageMode = newValue
-                            // 只清内存缓存，已保存的凭据保持不动；
-                            // 下次读取会按新位置加载，并把**另一侧**的旧凭据双向迁移过来
-                            // （钥匙串 ↔ 本地文件，先写入目标成功后才删源副本）
-                            KeychainStore.shared.invalidateCache()
-                        }
-                    )) {
-                        ForEach(KeychainStore.StorageMode.allCases, id: \.self) { mode in
-                            Text(mode.displayName).tag(mode)
-                        }
-                    }
-                    Text("钥匙串会把凭据绑定到 App 的代码签名，每次重新构建后签名变化，就会反复弹「输入密码以访问钥匙串」。选「本地文件」可彻底避免，代价是 Cookie 以明文存在本机。")
-                        .font(CTTypography.caption)
-                        .foregroundStyle(CTColors.textSecondary(for: colorScheme))
-                    if KeychainStore.storageMode == .plaintextFile {
-                        Text("文件位置：\(PlaintextCredentialStore.shared.path)")
-                            .font(CTTypography.caption)
-                            .foregroundStyle(CTColors.textSecondary(for: colorScheme))
-                            .textSelection(.enabled)
-                    }
-                }
-
-                // 性能
-                SettingsSection(title: L10n.Settings.performance) {
-                    Picker(L10n.Settings.performanceMode, selection: $settings.settings.performanceMode) {
-                        ForEach(AppSettings.PerformanceMode.allCases, id: \.self) { mode in
-                            Text(mode.rawValue).tag(mode)
-                        }
-                    }
-
-                    Picker(L10n.Settings.spectrum, selection: $settings.settings.spectrumMode) {
-                        ForEach(AppSettings.SpectrumMode.allCases, id: \.self) { mode in
-                            Text(mode.rawValue).tag(mode)
-                        }
-                    }
-                    .help("背景呈现方式。真实频谱需要读取音频采样，\n"
-                          + "当前播放链路拿不到，因此不提供该选项。")
-                }
-
-                // 窗口与关闭行为
                 SettingsSection(title: "窗口") {
-                    Picker("关闭窗口时", selection: $settings.settings.closeBehavior) {
-                        ForEach(AppSettings.CloseBehavior.allCases, id: \.self) { behavior in
-                            Text(behavior.displayName).tag(behavior)
+                    SettingsRow("关闭窗口时", hint: settings.settings.closeBehavior.help) {
+                        Picker("关闭窗口时", selection: $settings.settings.closeBehavior) {
+                            ForEach(AppSettings.CloseBehavior.allCases, id: \.self) { behavior in
+                                Text(behavior.displayName).tag(behavior)
+                            }
                         }
                     }
-                    .help(settings.settings.closeBehavior.help)
-
-                    Toggle("菜单栏常驻", isOn: $settings.settings.menuBarAlwaysVisible)
-                        .toggleStyle(.switch)
-                        .help("只要应用在运行就显示菜单栏图标，不受「关闭窗口时」影响。\n"
-                              + "关掉它时，图标只在选了「缩到菜单栏」且当前没有窗口时出现。")
-
-                    Toggle("迷你播放器置顶", isOn: $settings.settings.miniPlayerAlwaysOnTop)
-                        .toggleStyle(.switch)
-                }
-
-                // 歌词
-                SettingsSection(title: "歌词") {
-                    HStack {
-                        Text("时间偏移")
-                        Spacer()
-                        Text(offsetDescription)
-                            .font(CTTypography.caption)
-                            .foregroundStyle(CTColors.textSecondary(for: colorScheme))
-                            .monospacedDigit()
+                    Divider()
+                    SettingsRow("始终显示菜单栏图标") {
+                        Toggle("始终显示菜单栏图标", isOn: $settings.settings.menuBarAlwaysVisible)
                     }
-                    Text("字幕比音频早/晚时在这里微调，也可以在正在播放页直接调。")
-                        .font(CTTypography.caption)
-                        .foregroundStyle(CTColors.textSecondary(for: colorScheme))
-                        .fixedSize(horizontal: false, vertical: true)
+                    Divider()
+                    SettingsRow("迷你播放器保持在最前") {
+                        Toggle("迷你播放器保持在最前", isOn: $settings.settings.miniPlayerAlwaysOnTop)
+                    }
                 }
 
-                // 账号
-                SettingsSection(title: "账号") {
-                    HStack {
-                        Text(appState.isLoggedIn ? (appState.account?.nickname ?? "已登录") : "未登录")
-                        if appState.account?.isVIP == true {
-                            Text("VIP")
-                                .font(CTTypography.caption)
-                                .foregroundStyle(CTColors.accent(for: colorScheme))
-                        }
-                        Spacer()
-                        if appState.isLoggedIn {
-                            Button("退出登录") { Task { await appState.performLogout() } }
-                                .buttonStyle(.borderless)
+                SettingsSection(title: "隐私") {
+                    SettingsRow("登录信息保存在", hint: credentialHint) {
+                        Picker("登录信息保存在", selection: Binding(
+                            get: { KeychainStore.storageMode },
+                            set: { newValue in
+                                KeychainStore.storageMode = newValue
+                                // 只清内存缓存，已保存的凭据保持不动；
+                                // 下次读取会按新位置加载，并把**另一侧**的旧凭据双向迁移过来
+                                // （钥匙串 ↔ 本地文件，先写入目标成功后才删源副本）
+                                KeychainStore.shared.invalidateCache()
+                            }
+                        )) {
+                            ForEach(KeychainStore.StorageMode.allCases, id: \.self) { mode in
+                                Text(mode.displayName).tag(mode)
+                            }
                         }
                     }
                 }
 
-                // 高级
-                SettingsSection(title: L10n.Settings.advanced) {
-                    HStack {
-                        Text(L10n.Settings.apiServer)
-                        Spacer()
-                        Button(showAPIConfig ? "隐藏" : "配置") { showAPIConfig.toggle() }
-                            .buttonStyle(.borderless)
-                    }
-                    if showAPIConfig {
-                        // 明确写成「未接线」，而不是留一个可编辑的输入框。
-                        //
-                        // 原先这里是个能打字、能保存、但**没有任何代码读取**的
-                        // TextField：`customAPIServer` 在整个工程里只出现在
-                        // 设置模型和这个控件里。辅助进程地址是
-                        // HelperProcessManager 自己生成的随机端口（安全模型要求
-                        // 每次启动都换），没法从设置里指定。
-                        // spec §8「每个可点按钮都必须能用」与 §13「不做空壳按钮」
-                        // 都禁止这种控件，所以改成只读的说明文字。
-                        Text("未接线")
-                            .font(CTTypography.caption)
-                            .foregroundStyle(CTColors.accent(for: colorScheme))
-                        Text("辅助进程地址由应用在启动时自动分配（随机端口 + 一次性令牌），"
-                             + "不接受外部指定 —— 这是安全模型的一部分，不是一个待填的空框。")
-                            .font(CTTypography.caption)
-                            .foregroundStyle(CTColors.textSecondary(for: colorScheme))
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-
-                    // 诊断信息
-                    VStack(alignment: .leading, spacing: CTSpacing.xs) {
-                        Text("诊断信息")
-                            .font(CTTypography.bodyMedium)
-                        Text("Metal 设备: \(MTLCreateSystemDefaultDevice()?.name ?? "不可用")")
-                            .font(CTTypography.caption)
-                            .foregroundStyle(CTColors.textSecondary(for: colorScheme))
-                        Text("辅助进程: \(String(describing: helper.state))")
-                            .font(CTTypography.caption)
-                            .foregroundStyle(CTColors.textSecondary(for: colorScheme))
-                    }
-                }
-
-                // 关于
                 SettingsSection(title: L10n.Settings.about) {
-                    HStack(spacing: CTSpacing.md) {
-                        Text("\(L10n.Common.appName) v\(appVersion)")
-                            .font(CTTypography.body)
-                        Button(isCheckingUpdates ? "检查中…" : "检查更新") { checkForUpdates() }
-                            .buttonStyle(.borderless)
-                            .disabled(isCheckingUpdates)
+                    SettingsRow("\(L10n.Common.appName) \(appVersion)",
+                                hint: updateMessage ?? "第三方网易云音乐客户端，与网易公司无关联。") {
                         if let url = updatePageURL {
-                            Button("打开发布页") { NSWorkspace.shared.open(url) }
-                                .buttonStyle(.borderless)
+                            Button("前往下载") { NSWorkspace.shared.open(url) }
                         }
+                        Button(isCheckingUpdates ? "正在检查…" : "检查更新") { checkForUpdates() }
+                            .disabled(isCheckingUpdates)
                     }
-                    if let message = updateMessage {
-                        Text(message)
-                            .font(CTTypography.caption)
-                            .foregroundStyle(CTColors.textSecondary(for: colorScheme))
-                    }
-                    Text("第三方网易云音乐客户端，与网易公司无关联")
+                    Divider()
+                    DisclosureGroup("诊断信息") {
+                        VStack(alignment: .leading, spacing: CTSpacing.xs) {
+                            Text("图形设备：\(MTLCreateSystemDefaultDevice()?.name ?? "不可用")")
+                            Text("本地服务：\(String(describing: helper.state))")
+                            if KeychainStore.storageMode == .plaintextFile {
+                                Text("登录信息：\(PlaintextCredentialStore.shared.path)")
+                            }
+                        }
                         .font(CTTypography.caption)
                         .foregroundStyle(CTColors.textSecondary(for: colorScheme))
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.top, CTSpacing.sm)
+                    }
+                    .font(CTTypography.body)
                 }
             }
+            .frame(maxWidth: 760)
             .padding(CTSpacing.xl)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
         .background(CTColors.background(for: colorScheme))
+    }
+
+    private var accountTitle: String {
+        guard appState.isLoggedIn else { return "未登录" }
+        let name = appState.account?.nickname ?? "已登录"
+        return appState.account?.isVIP == true ? "\(name) · VIP" : name
+    }
+
+    private var credentialHint: String {
+        KeychainStore.storageMode == .plaintextFile
+            ? "登录信息以未加密的文件保存在这台 Mac 上。"
+            : "由 macOS 加密保存。更新澄音后，系统可能会要求输入登录密码。"
     }
 
     /// 偏移的可读描述。与歌词页的显示规则保持一致。
     private var offsetDescription: String {
         let value = settings.settings.lyricOffset
-        guard abs(value) >= 0.001 else { return "0.0 秒" }
+        guard abs(value) >= 0.001 else { return "未调整" }
         return value > 0
             ? String(format: "提前 %.1f 秒", value)
             : String(format: "延后 %.1f 秒", -value)
@@ -273,14 +214,14 @@ struct SettingsView: View {
             do {
                 let release = try await ReleaseChecker.latestRelease()
                 guard ReleaseChecker.isNewer(release.version, than: appVersion) else {
-                    updateMessage = "已是最新版本（\(appVersion)）。"
+                    updateMessage = "已是最新版本。"
                     return
                 }
                 if let asset = ReleaseChecker.platformAsset(in: release) {
-                    updateMessage = "发现新版本 \(release.version)，可前往下载。"
+                    updateMessage = "发现新版本 \(release.version)。"
                     updatePageURL = asset.downloadURL
                 } else {
-                    updateMessage = "发现新版本 \(release.version)，但暂无 macOS 安装包。"
+                    updateMessage = "发现新版本 \(release.version)，暂时没有 macOS 安装包。"
                     updatePageURL = release.pageURL
                 }
             } catch {
@@ -305,13 +246,47 @@ struct SettingsSection<Content: View>: View {
             Text(title)
                 .font(CTTypography.sectionTitle)
                 .foregroundStyle(CTColors.textPrimary(for: colorScheme))
-            VStack(alignment: .leading, spacing: CTSpacing.sm) {
+            VStack(alignment: .leading, spacing: CTSpacing.md) {
                 content
             }
             .padding(CTSpacing.lg)
-            .background(CTColors.panel(for: colorScheme))
-            .cornerRadius(CTRadius.medium)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(CTColors.panel(for: colorScheme), in: RoundedRectangle(cornerRadius: CTRadius.large))
         }
     }
+}
 
+/// 设置项：左侧名称与说明，右侧控件。控件自带的标签隐藏，但 VoiceOver 仍会读出。
+struct SettingsRow<Control: View>: View {
+    let title: String
+    let hint: String?
+    let control: Control
+    @Environment(\.colorScheme) private var colorScheme
+
+    init(_ title: String, hint: String? = nil, @ViewBuilder control: () -> Control) {
+        self.title = title
+        self.hint = hint
+        self.control = control()
+    }
+
+    var body: some View {
+        HStack(alignment: .center, spacing: CTSpacing.xl) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(CTTypography.body)
+                    .foregroundStyle(CTColors.textPrimary(for: colorScheme))
+                if let hint {
+                    Text(hint)
+                        .font(CTTypography.caption)
+                        .foregroundStyle(CTColors.textSecondary(for: colorScheme))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            Spacer(minLength: 0)
+            HStack(spacing: CTSpacing.sm) { control }
+                .labelsHidden()
+                .toggleStyle(.switch)
+                .fixedSize()
+        }
+    }
 }

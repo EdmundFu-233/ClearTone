@@ -158,7 +158,6 @@ private:
     QFrame* m_nowPlayingOverlay = nullptr;
     QFrame* m_queueOverlay = nullptr;
     QFrame* m_loginOverlay = nullptr;
-    ui::ElidedLabel* m_nowPlayingTitle = nullptr;
 };
 
 } // namespace ct

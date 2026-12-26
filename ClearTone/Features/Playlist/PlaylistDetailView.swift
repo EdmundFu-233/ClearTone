@@ -42,7 +42,7 @@ struct PlaylistDetailView: View {
     var body: some View {
         VStack(spacing: 0) {
             if isLoading {
-                ProgressView("加载中...")
+                ProgressView("加载中…")
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if let error = errorMessage {
                 ErrorView(message: error, retryAction: { Task { await load() } })
@@ -100,7 +100,7 @@ struct PlaylistDetailView: View {
                             } label: {
                                 if playAllPending {
                                     ProgressView().controlSize(.small)
-                                    Text("正在准备全部曲目…")
+                                    Text("正在加载全部歌曲…")
                                 } else {
                                     Label("播放全部", systemImage: "play.fill")
                                 }
@@ -143,7 +143,7 @@ struct PlaylistDetailView: View {
                     }
                 }
             } else {
-                EmptyStateView(icon: "music.note.list", title: "歌单", message: "歌单不存在")
+                EmptyStateView(icon: "music.note.list", title: "找不到这个歌单", message: "歌单可能已被删除或设为隐私")
             }
         }
         .background(CTColors.background(for: colorScheme))
@@ -176,7 +176,7 @@ struct PlaylistDetailView: View {
                 Task { await removeSongs(ids) }
             }
         } message: {
-            Text("确定要从这个歌单移除选中的 \(pendingRemoval.count) 首歌曲吗？")
+            Text("将从这个歌单移除 \(pendingRemoval.count) 首歌曲。")
         }
         // 写操作失败不再在这里弹 alert：MainWindow 的 WriteErrorToast
         // 已经在窗口级统一呈现 lastWriteError，两处都弹会重复报同一件事。
@@ -315,11 +315,11 @@ struct PlaylistDetailView: View {
         guard playAllPending else { return }
         playAllPending = false
         guard player.queue.items.map(\.id) == playAllQueueSnapshot else {
-            playAllError = "等待期间播放队列已切换，已取消本次播放全部"
+            playAllError = "播放队列已更改，未播放此歌单"
             return
         }
         guard !songs.isEmpty else {
-            playAllError = "没有可播放的曲目"
+            playAllError = "没有可播放的歌曲"
             return
         }
         player.play(songs: songs, startAt: 0)
@@ -340,7 +340,7 @@ struct PlaylistDetailView: View {
             guard PlaylistRevalidationPolicy.shouldReplaceCache(with: fresh) else {
                 if playAllPending {
                     playAllPending = false
-                    playAllError = "响应缺少曲目清单，已保留当前列表，请重试"
+                    playAllError = "歌曲列表加载不完整，请重试"
                 }
                 return
             }
@@ -374,7 +374,7 @@ struct PlaylistDetailView: View {
             guard loadToken == token else { return }
             if playAllPending {
                 playAllPending = false
-                playAllError = "刷新曲目失败，已保留当前列表，请重试"
+                playAllError = "刷新失败，请重试"
             }
             CTLog.general.error("歌单曲目校准失败: \(CTLog.sanitize(error.localizedDescription))")
         }

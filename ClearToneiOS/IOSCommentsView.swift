@@ -10,7 +10,7 @@ struct IOSCommentsView: View {
             Text(song.title).font(.headline)
             if typeSize.isAccessibilitySize { sortPicker.pickerStyle(.menu) }
             else { sortPicker.pickerStyle(.segmented) }
-            if store.isLoading { ProgressView("正在读取评论…") }
+            if store.isLoading { ProgressView("正在加载评论…") }
             if let error = store.errorMessage { IOSFailure(message: error) { Task { await store.reload() } } }
             if let error = store.likeError { Text(error).foregroundStyle(.red).font(.footnote) }
             if appState.isLikeWriteCoolingDown {

@@ -651,7 +651,7 @@ Task<PlayableURL> NeteaseProvider::fetchPlayback(
                 throw MusicException(MusicErrorKind::StreamURLInvalid);
             if (status == 429) throw MusicException::rateLimited();
             if (status >= 500 && status <= 599)
-                throw MusicException::apiError(status, QStringLiteral("音频服务器暂时不可用"));
+                throw MusicException::apiError(status, QStringLiteral("音乐服务暂时不可用"));
         }
         co_return playable;
     }
@@ -659,7 +659,7 @@ Task<PlayableURL> NeteaseProvider::fetchPlayback(
     const int fee = json::optionalInt(json::prop(track, "fee")).value_or(0);
     if (denied || fee == 1 || fee == 4 || fee == 8)
         throw MusicException(MusicErrorKind::PlaybackAccessDenied);
-    if (code == 404) throw MusicException::songUnavailable(QStringLiteral("网易云未提供该歌曲的音源"));
+    if (code == 404) throw MusicException::songUnavailable(QStringLiteral("网易云没有提供音源"));
     throw MusicException::noPlayableURL();
 }
 
@@ -669,9 +669,9 @@ void NeteaseProvider::checkPlaybackCode(int code)
     if (code == 405 || code == 429) throw MusicException::rateLimited();
     if (code == 301 || code == 401 || code == 403) {
         if (code != 301) noteSessionRejection();
-        throw MusicException::apiError(code, QStringLiteral("网易云拒绝了播放地址请求"));
+        throw MusicException::apiError(code, QStringLiteral("网易云暂时无法提供这首歌曲"));
     }
-    throw MusicException::apiError(code, QStringLiteral("播放地址请求失败"));
+    throw MusicException::apiError(code, QStringLiteral("暂时无法播放这首歌曲"));
 }
 
 void NeteaseProvider::removePlaybackResponseLocked(const QString& key)
@@ -1146,7 +1146,7 @@ Task<QByteArray> NeteaseProvider::requestImpl(QString path,
         if (status == 301 || status == 403) {
             if (noteAuthRejection) noteSessionRejection();
             throw MusicException::apiError(
-                status, QStringLiteral("网易云拒绝了这次请求（可能被风控），稍后重试"));
+                status, QStringLiteral("网易云暂时拒绝了请求，请稍后重试"));
         }
         if (status == 401) throw MusicException::helperAuthFailed();
         if (status == 429) throw MusicException::rateLimited();
@@ -1156,7 +1156,7 @@ Task<QByteArray> NeteaseProvider::requestImpl(QString path,
 
         if (data.size() <= 64 * 1024 && isAuthRejectionBody(data)) {
             if (noteAuthRejection) noteSessionRejection();
-            throw MusicException::apiError(301, QStringLiteral("该接口要求重新登录后才能访问"));
+            throw MusicException::apiError(301, QStringLiteral("此内容需要登录后查看"));
         }
 
         if (cacheable) cacheResponse(data, cacheKeyValue, *cacheTtlSeconds, generation);
@@ -1463,8 +1463,8 @@ QString NeteaseProvider::likeFailureMessage(const QJsonValue& json)
     std::optional<QString> serverText = json::optionalString(json::prop(json, "message"));
     if (!serverText) serverText = json::optionalString(json::prop(json, "msg"));
     if (code && (*code == 405 || *code == 524)) {
-        return serverText.value_or(QStringLiteral("被网易云限流"))
-            + QStringLiteral("。这是账号级限流，连点只会让等待更久，请 %1 秒后再试一次")
+        return serverText.value_or(QStringLiteral("操作太频繁"))
+            + QStringLiteral("。网易云暂时限制了此操作，请等待 %1 秒，期间不要重复点击")
                   .arg(ClearToneConstants::likeWriteCooldownSeconds);
     }
     return serverText.value_or(QStringLiteral("操作失败"));

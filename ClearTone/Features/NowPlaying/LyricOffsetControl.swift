@@ -56,7 +56,7 @@ struct LyricOffsetControl: View {
                         Image(systemName: "arrow.counterclockwise")
                     }
                     .buttonStyle(.borderless)
-                    .help("重置为 0")
+                    .help("恢复默认")
                 }
             }
 
@@ -66,18 +66,18 @@ struct LyricOffsetControl: View {
                 Image(systemName: "clock.arrow.circlepath")
             }
             .buttonStyle(.borderless)
-            .help("歌词偏移：当前 \(displayText)")
-            .accessibilityLabel("歌词偏移，当前 \(displayText)")
+            .help("歌词时间：\(displayText)")
+            .accessibilityLabel("歌词时间，\(displayText)")
         }
         .foregroundStyle(CTColors.textSecondary(for: colorScheme))
     }
 
     private var displayText: String {
-        guard abs(offset) >= 0.001 else { return "0.0s" }
+        guard abs(offset) >= 0.001 else { return "未调整" }
         // 正数 = 歌词更早出现
         return offset > 0
-            ? String(format: "提前 %.1fs", offset)
-            : String(format: "延后 %.1fs", -offset)
+            ? String(format: "提前 %.1f 秒", offset)
+            : String(format: "延后 %.1f 秒", -offset)
     }
 
     private func adjust(by delta: Double) {

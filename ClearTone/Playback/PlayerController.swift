@@ -402,7 +402,7 @@ public final class PlayerController: ObservableObject {
         if autoplay {
             do { try activateAudioSession() } catch {
                 isLoadInFlight = false
-                handlePlayError(MusicError.unknown("音频会话暂时无法启动，请恢复播放"), for: song)
+                handlePlayError(MusicError.unknown("暂时无法开始播放，请重试"), for: song)
                 return
             }
         }
@@ -691,7 +691,7 @@ public final class PlayerController: ObservableObject {
                         guard finished else {
                             if let song = self.currentSong, let item = self.playerItem {
                                 let failure = item.error.map { self.classifyItemError($0, item: item) }
-                                    ?? (self.sourceURL?.isFileURL == false ? .playbackStalled : .unknown("无法恢复原播放进度"))
+                                    ?? (self.sourceURL?.isFileURL == false ? .playbackStalled : .unknown("无法从上次的位置继续播放"))
                                 self.handlePlayError(failure, for: song)
                             }
                             return

@@ -102,7 +102,7 @@ void ErrorSanitizationTests::testNetworkErrorsMapToStableChineseMessages()
         MusicErrorKind::NetworkUnavailable);
     const MusicException timeout = mapReplyError(QNetworkReply::TimeoutError, 0, true);
     QCOMPARE(timeout.kind(), MusicErrorKind::HelperProcessTimeout);
-    QCOMPARE(timeout.message(), QStringLiteral("本地服务响应超时"));
+    QCOMPARE(timeout.message(), QStringLiteral("本地服务响应超时，请稍后重试"));
 
     // C++ 平台分岔：直连（非本地辅助进程）的超时是 RequestTimeout。
     QCOMPARE(mapReplyError(QNetworkReply::TimeoutError, 0, false).kind(),

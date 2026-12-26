@@ -125,7 +125,12 @@ void CoverImage::paintEvent(QPaintEvent* event)
     if (m_pixmap.isNull()) {
         painter.setPen(CTColors::textSecondary());
         QFont font = painter.font();
-        font.setPointSizeF(qMax(10.0, qMin(bounds.width(), bounds.height()) / 4.0));
+        if (m_placeholderIsGlyph) {
+            font.setFamily(QStringLiteral("lucide"));
+            font.setPixelSize(qMax(12, qRound(qMin(bounds.width(), bounds.height()) * 0.5)));
+        } else {
+            font.setPointSizeF(qMax(10.0, qMin(bounds.width(), bounds.height()) / 4.0));
+        }
         painter.setFont(font);
         painter.drawText(bounds, Qt::AlignCenter, m_placeholderText);
         return;

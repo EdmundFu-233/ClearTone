@@ -57,6 +57,14 @@ LocalView::LocalView(QWidget* parent)
 
     m_title = ui::titleLabel(QStringLiteral("本地音乐"), CTTypography::PageTitle, true);
 
+    m_subtitle = ui::secondaryLabel(QString());
+    auto* titleStack = new QWidget(this);
+    auto* titleLayout = new QVBoxLayout(titleStack);
+    titleLayout->setContentsMargins(0, 0, 0, 0);
+    titleLayout->setSpacing(CTSpacing::Xs);
+    titleLayout->addWidget(m_title);
+    titleLayout->addWidget(m_subtitle);
+
     auto* importFiles = ui::ghostButton(QStringLiteral("导入文件"));
     connect(importFiles, &QPushButton::clicked, this, [this] { detach(importFilesAsync()); });
     auto* importFolder = ui::ghostButton(QStringLiteral("导入文件夹"));
@@ -71,14 +79,14 @@ LocalView::LocalView(QWidget* parent)
 
     auto* header = new QWidget(this);
     auto* headerLayout = new QHBoxLayout(header);
-    headerLayout->setContentsMargins(CTSpacing::Lg, CTSpacing::Lg, CTSpacing::Lg, CTSpacing::Sm);
-    headerLayout->addWidget(m_title);
+    headerLayout->setContentsMargins(CTSpacing::Xl, CTSpacing::Xl, CTSpacing::Xl, CTSpacing::Lg);
+    headerLayout->addWidget(titleStack);
     headerLayout->addStretch(1);
     headerLayout->addWidget(actions, 0, Qt::AlignVCenter);
     root->addWidget(header);
 
     m_searchBox = new QLineEdit(this);
-    m_searchBox->setPlaceholderText(QStringLiteral("在本地音乐中搜索"));
+    m_searchBox->setPlaceholderText(QStringLiteral("搜索本地音乐"));
     m_searchBox->setFrame(false);
     m_searchBox->setStyleSheet(QStringLiteral("QLineEdit { background: transparent; color: %1; }")
                                    .arg(CTColors::textPrimary().name()));
@@ -87,7 +95,7 @@ LocalView::LocalView(QWidget* parent)
     m_countText = ui::secondaryLabel(QString());
     m_countText->setVisible(false);
 
-    auto* clear = ui::linkButton(QStringLiteral("清空"), [this] { m_searchBox->clear(); });
+    auto* clear = ui::linkButton(QStringLiteral("清除"), [this] { m_searchBox->clear(); });
 
     auto* searchGrid = new QWidget(this);
     auto* searchLayout = new QHBoxLayout(searchGrid);
@@ -107,19 +115,20 @@ LocalView::LocalView(QWidget* parent)
 
     auto* searchWrap = new QWidget(this);
     auto* searchWrapLayout = new QHBoxLayout(searchWrap);
-    searchWrapLayout->setContentsMargins(CTSpacing::Lg, 0, CTSpacing::Lg, CTSpacing::Sm);
+    searchWrapLayout->setContentsMargins(CTSpacing::Xl, 0, CTSpacing::Xl, CTSpacing::Sm);
     searchWrapLayout->addWidget(m_searchRow);
     root->addWidget(searchWrap);
 
     m_host = new QWidget(this);
     m_hostLayout = new QVBoxLayout(m_host);
-    m_hostLayout->setContentsMargins(0, 0, 0, 0);
+    m_hostLayout->setContentsMargins(CTSpacing::Xl, 0, CTSpacing::Xl, CTSpacing::Xl);
     m_hostLayout->setSpacing(0);
     root->addWidget(m_host, 1);
 
     m_list = new SongListView();
-    m_list->setEmptyText(QStringLiteral("没有匹配的音乐"));
+    m_list->setEmptyText(QStringLiteral("没有匹配的歌曲"));
 
+    updateTitle();
     render();
 }
 
@@ -139,8 +148,8 @@ void LocalView::showEvent(QShowEvent* event)
 
 void LocalView::updateTitle()
 {
-    m_title->setText(m_songs.isEmpty() ? QStringLiteral("本地音乐")
-                                       : QStringLiteral("本地音乐（%1）").arg(m_songs.size()));
+    m_subtitle->setText(m_songs.isEmpty() ? QStringLiteral("播放这台电脑上的音乐文件")
+                                          : QStringLiteral("%1 首").arg(m_songs.size()));
 }
 
 QList<Song> LocalView::filtered() const
@@ -168,7 +177,7 @@ void LocalView::render()
     m_countText->setText(QStringLiteral("%1 / %2").arg(songs.size()).arg(m_songs.size()));
 
     if (m_isImporting) {
-        setHost(m_hostLayout, ui::statusPanel(QStringLiteral("导入中…"), true), m_list);
+        setHost(m_hostLayout, ui::statusPanel(QStringLiteral("正在导入…"), true), m_list);
         return;
     }
     if (m_error.has_value()) {
@@ -186,11 +195,13 @@ void LocalView::render()
     }
     if (m_songs.isEmpty()) {
         setHost(m_hostLayout,
-            ui::statusPanel(QStringLiteral("导入音频文件或文件夹开始播放"), false), m_list);
+            ui::emptyState(QStringLiteral("还没有本地音乐"),
+            QStringLiteral("导入音频文件或文件夹后即可播放")), m_list);
         return;
     }
     if (songs.isEmpty()) {
-        setHost(m_hostLayout, ui::statusPanel(QStringLiteral("没有匹配的音乐"), false), m_list);
+        setHost(m_hostLayout, ui::emptyState(QStringLiteral("没有匹配的歌曲"),
+            QStringLiteral("换个关键词试试")), m_list);
         return;
     }
 

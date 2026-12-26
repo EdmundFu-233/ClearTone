@@ -69,6 +69,11 @@ QPushButton* accentButton(const QString& text);
 QPushButton* ghostButton(const QString& text);
 QWidget* statusPanel(const QString& text, bool showSpinner = true);
 QWidget* errorPanel(const QString& message, std::function<void()> retry);
+// 空状态：标题说明现状，message 给出一句说明或下一步，按钮可省略。
+QWidget* emptyState(const QString& title, const QString& message = QString(),
+    const QString& actionText = QString(), std::function<void()> action = {});
+// 需要登录才能看的页面共用；按钮打开登录面板。
+QWidget* loginRequired(const QString& title, const QString& message);
 QFrame* separator();
 QScrollArea* scrollWrapper(QWidget* content);
 

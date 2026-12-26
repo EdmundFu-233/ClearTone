@@ -117,11 +117,11 @@ TopListView::TopListView(QWidget* parent)
     titleLayout->setContentsMargins(0, 0, 0, 0);
     titleLayout->setSpacing(CTSpacing::Xs);
     titleLayout->addWidget(ui::titleLabel(QStringLiteral("排行榜"), CTTypography::PageTitle, true));
-    titleLayout->addWidget(ui::secondaryLabel(QStringLiteral("看看大家都在听什么。")));
+    titleLayout->addWidget(ui::secondaryLabel(QStringLiteral("官方榜单与新歌")));
 
     auto* header = new QWidget(this);
     auto* headerLayout = new QHBoxLayout(header);
-    headerLayout->setContentsMargins(CTSpacing::Xl, CTSpacing::Xl, CTSpacing::Xl, CTSpacing::Md);
+    headerLayout->setContentsMargins(CTSpacing::Xl, CTSpacing::Xl, CTSpacing::Xl, CTSpacing::Lg);
     headerLayout->addWidget(titleStack);
     headerLayout->addStretch(1);
     root->addWidget(header);
@@ -142,7 +142,7 @@ TopListView::TopListView(QWidget* parent)
                                  .arg(CTColors::overlay().name()));
     connect(m_listBox, &QListWidget::currentRowChanged, this, [this](int row) { selectListRow(row); });
 
-    m_trackTitle = ui::titleElidedLabel(QStringLiteral("选择榜单"), CTTypography::SectionTitle, true);
+    m_trackTitle = ui::titleElidedLabel(QStringLiteral("选择一个榜单"), CTTypography::SectionTitle, true);
     m_trackCount = ui::secondaryLabel(QString());
     m_playAll = ui::accentButton(QStringLiteral("播放全部"));
     m_playAll->setEnabled(false);
@@ -197,7 +197,7 @@ TopListView::TopListView(QWidget* parent)
     root->addWidget(columns, 1);
 
     m_songList = new SongListView();
-    m_songList->setEmptyText(QStringLiteral("选择左侧榜单查看曲目"));
+    m_songList->setEmptyText(QStringLiteral("暂无歌曲"));
 
     m_session.onChanged = [this] { scheduleRenderLists(); };
     renderLists();
@@ -251,7 +251,8 @@ void TopListView::renderLists()
         return;
     }
     if (lists.isEmpty()) {
-        setHost(m_listLayout, ui::statusPanel(QStringLiteral("暂无榜单数据"), false), m_listBox, true);
+        setHost(m_listLayout, ui::emptyState(QStringLiteral("暂无榜单"),
+            QStringLiteral("请稍后再试")), m_listBox, true);
         return;
     }
 
@@ -279,6 +280,8 @@ void TopListView::renderLists()
         }
     }
     setHost(m_listLayout, m_listBox, m_listBox, true);
+    // 首次进入直接打开第一个榜单，不让右侧空着等用户点。
+    if (!m_selected.has_value() && !m_selectedArea.has_value()) m_listBox->setCurrentRow(0);
 }
 
 void TopListView::selectListRow(int row)
@@ -393,9 +396,10 @@ void TopListView::renderTracks()
         m_trackTitle->setText(
             QStringLiteral("新歌速递 · %1").arg(topSongArea::displayName(*m_selectedArea)));
     } else {
-        m_trackTitle->setText(QStringLiteral("选择榜单"));
+        m_trackTitle->setText(QStringLiteral("选择一个榜单"));
     }
     m_trackCount->setText(m_tracks.isEmpty() ? QString() : QStringLiteral("%1 首").arg(m_tracks.size()));
+    m_playAll->setVisible(!m_tracks.isEmpty());
     m_playAll->setEnabled(!m_tracks.isEmpty());
 
     if (m_isLoadingTracks && m_tracks.isEmpty()) {
@@ -415,7 +419,7 @@ void TopListView::renderTracks()
         return;
     }
     if (m_tracks.isEmpty()) {
-        setHost(m_trackLayout, ui::statusPanel(QStringLiteral("选择左侧榜单查看曲目"), false),
+        setHost(m_trackLayout, ui::statusPanel(QStringLiteral("歌曲会显示在这里"), false),
             m_songList, true);
         return;
     }

@@ -101,8 +101,8 @@ public actor NeteaseProvider: MusicProvider {
         let serverText = (json["message"] ?? json["msg"]) as? String
         switch code {
         case 405, 524:
-            let reason = serverText ?? "被网易云限流"
-            return "\(reason)。这是账号级限流，连点只会让等待更久，请 \(Int(AppState.likeWriteCooldownSeconds)) 秒后再试一次"
+            let reason = serverText ?? "操作太频繁"
+            return "\(reason)。网易云暂时限制了此操作，请等待 \(Int(AppState.likeWriteCooldownSeconds)) 秒，期间不要重复点按"
         default:
             return serverText ?? "操作失败"
         }
@@ -639,7 +639,7 @@ public actor NeteaseProvider: MusicProvider {
         #if os(macOS)
         if let fallbackError { throw fallbackError }
         #endif
-        if trackCode == 404 { throw MusicError.songUnavailable(reason: "网易云未提供该歌曲的音源") }
+        if trackCode == 404 { throw MusicError.songUnavailable(reason: "网易云没有提供音源") }
         throw MusicError.noPlayableURL
     }
 
@@ -654,9 +654,9 @@ public actor NeteaseProvider: MusicProvider {
         if code == 429 || code == 405 { throw MusicError.rateLimited }
         if [301, 401, 403].contains(code) {
             if code != 301 { noteSessionRejection() }
-            throw MusicError.apiError(code: code, message: "网易云拒绝了播放地址请求")
+            throw MusicError.apiError(code: code, message: "网易云暂时无法提供这首歌曲")
         }
-        throw MusicError.apiError(code: code, message: "播放地址请求失败")
+        throw MusicError.apiError(code: code, message: "暂时无法播放这首歌曲")
     }
 
     private func streamURL(_ value: String) -> URL? {
@@ -1043,7 +1043,7 @@ public actor NeteaseProvider: MusicProvider {
                 if noteAuthRejection { noteSessionRejection() }
                 throw MusicError.apiError(
                     code: http.statusCode,
-                    message: "网易云拒绝了这次请求（可能被风控），稍后重试"
+                    message: "网易云暂时拒绝了请求，请稍后重试"
                 )
             }
             // 401 在这套 helper 里只有一个来源：X-CT-Token 不匹配
@@ -1069,7 +1069,7 @@ public actor NeteaseProvider: MusicProvider {
                let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                (json["code"] as? Int) == 301 {
                 if noteAuthRejection { noteSessionRejection() }
-                throw MusicError.apiError(code: 301, message: "该接口要求重新登录后才能访问")
+                throw MusicError.apiError(code: 301, message: "此内容需要登录后查看")
             }
             if method == "GET", cacheIntent == .normal, let ttl = cacheTTL, ttl > 0 {
                 cacheResponse(data, forKey: cacheKey, ttl: ttl, generation: cacheGeneration)

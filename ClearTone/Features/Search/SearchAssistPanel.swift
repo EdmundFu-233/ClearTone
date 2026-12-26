@@ -20,41 +20,54 @@ struct SearchAssistPanel: View {
     }
 
     var body: some View {
+        Group {
+            if trimmed.isEmpty { idleContent } else { suggestionPanel }
+        }
+        .onExitCommand { onClose() }
+        .confirmationDialog("清空全部搜索历史？", isPresented: $confirmingClear, titleVisibility: .visible) {
+            Button("清空", role: .destructive) { store.clearHistory() }
+            Button("取消", role: .cancel) {}
+        }
+    }
+
+    /// 未输入时：历史与热搜就是页面内容，直接铺在页面上，不套浮层底板。
+    private var idleContent: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: CTSpacing.xl) {
+                if canReturn { returnButton }
+                if !store.history.isEmpty { historySection }
+                hotSection
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.vertical, CTSpacing.sm)
+        }
+    }
+
+    private var returnButton: some View {
+        Button("返回搜索结果", action: onClose)
+            .buttonStyle(.link)
+            .help("返回搜索结果（Esc）")
+    }
+
+    /// 输入时：联想词是盖在结果上的浮层。
+    private var suggestionPanel: some View {
         VStack(alignment: .leading, spacing: 0) {
-            // 细窄的关闭条。空关键词时下方已经有「搜索历史 / 热门搜索」两个分区头，
-            // 再插一条完整页头会和它们打架，所以只放一个右对齐的关闭按钮。
             HStack {
-                if !trimmed.isEmpty {
-                    Label("搜索建议", systemImage: "text.magnifyingglass")
-                        .font(CTTypography.caption)
-                        .foregroundStyle(.secondary)
-                        .padding(.leading, CTSpacing.sm)
-                }
+                Text("搜索建议")
+                    .font(CTTypography.captionMedium)
+                    .foregroundStyle(CTColors.textSecondary(for: colorScheme))
                 Spacer(minLength: 0)
                 if canReturn {
-                    Button("返回搜索结果", action: onClose)
-                        .buttonStyle(.link)
-                        .help("返回搜索结果（Esc）")
+                    returnButton
                 } else {
                     CTCloseButton(onClose: onClose)
                         .accessibilityLabel("收起搜索建议")
                 }
             }
-            .padding(.horizontal, CTSpacing.sm)
-            .padding(.top, CTSpacing.xs)
+            .padding(.horizontal, CTSpacing.lg)
+            .padding(.top, CTSpacing.md)
 
-            if !trimmed.isEmpty {
-                suggestionList
-            } else {
-                historySection
-                Divider().padding(.vertical, CTSpacing.sm)
-                hotSection
-            }
-        }
-        .onExitCommand { onClose() }
-        .confirmationDialog("清空全部搜索历史？", isPresented: $confirmingClear, titleVisibility: .visible) {
-            Button("清空历史", role: .destructive) { store.clearHistory() }
-            Button("取消", role: .cancel) {}
+            suggestionList
         }
         .background(CTColors.panel(for: colorScheme))
         .clipShape(RoundedRectangle(cornerRadius: CTRadius.medium))
@@ -72,11 +85,11 @@ struct SearchAssistPanel: View {
         if store.isLoadingSuggestions && store.suggestions.isEmpty {
             HStack(spacing: CTSpacing.sm) {
                 ProgressView().controlSize(.small)
-                Text("正在获取建议…").font(CTTypography.caption).foregroundStyle(.secondary)
+                Text("正在加载建议…").font(CTTypography.caption).foregroundStyle(.secondary)
             }
             .padding(CTSpacing.lg)
         } else if store.suggestions.isEmpty {
-            Text("暂无建议，按回车直接搜索")
+            Text("没有搜索建议，按回车键直接搜索")
                 .font(CTTypography.caption)
                 .foregroundStyle(CTColors.textSecondary(for: colorScheme))
                 .padding(CTSpacing.lg)
@@ -141,124 +154,106 @@ struct SearchAssistPanel: View {
 
     // MARK: - 历史
 
-    @ViewBuilder
+    private func sectionTitle(_ title: String) -> some View {
+        Text(title)
+            .font(CTTypography.sectionTitle)
+            .foregroundStyle(CTColors.textPrimary(for: colorScheme))
+            .accessibilityAddTraits(.isHeader)
+    }
+
+    private let columns = [GridItem(.adaptive(minimum: 260), spacing: CTSpacing.lg)]
+
     private var historySection: some View {
-        HStack {
-            Label("搜索历史", systemImage: "clock.arrow.circlepath")
-                .font(CTTypography.caption)
-                .foregroundStyle(CTColors.textSecondary(for: colorScheme))
-            Spacer()
-            if !store.history.isEmpty {
+        VStack(alignment: .leading, spacing: CTSpacing.sm) {
+            HStack {
+                sectionTitle("搜索历史")
+                Spacer()
                 Button("清空…") { confirmingClear = true }
                     .buttonStyle(.plain)
                     .font(CTTypography.caption)
+                    .foregroundStyle(CTColors.textSecondary(for: colorScheme))
             }
-        }
-        .padding(.horizontal, CTSpacing.lg)
-        .padding(.top, CTSpacing.md)
-        .padding(.bottom, CTSpacing.xs)
-
-        if store.history.isEmpty {
-            Text("暂无搜索历史")
-                .font(CTTypography.caption)
-                .foregroundStyle(CTColors.textSecondary(for: colorScheme))
-                .padding(.horizontal, CTSpacing.lg)
-                .padding(.bottom, CTSpacing.md)
-        } else {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 0) {
-                    ForEach(store.history, id: \.self) { term in
-                        HStack {
-                            Button {
-                                onPick(term)
-                            } label: {
-                                Label(term, systemImage: "magnifyingglass")
-                                    .font(CTTypography.body)
-                                    .foregroundStyle(CTColors.textPrimary(for: colorScheme))
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                    .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                            Button {
-                                store.removeHistory(term)
-                            } label: {
-                                Image(systemName: "xmark.circle.fill")
-                                    .foregroundStyle(.secondary)
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel("删除历史：\(term)")
+            CTFlowLayout {
+                ForEach(store.history, id: \.self) { term in
+                    HStack(spacing: CTSpacing.xs) {
+                        Button { onPick(term) } label: {
+                            Text(term)
+                                .font(CTTypography.body)
+                                .foregroundStyle(CTColors.textPrimary(for: colorScheme))
+                                .lineLimit(1)
+                                .frame(maxWidth: 220)
+                                .fixedSize()
+                                .contentShape(Rectangle())
                         }
-                        .padding(.horizontal, CTSpacing.lg)
-                        .padding(.vertical, CTSpacing.xs)
+                        .buttonStyle(.plain)
+                        Button { store.removeHistory(term) } label: {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 9, weight: .semibold))
+                                .foregroundStyle(CTColors.textSecondary(for: colorScheme))
+                                .frame(width: 18, height: 18)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .help("删除")
+                        .accessibilityLabel("删除搜索记录：\(term)")
                     }
+                    .padding(.leading, CTSpacing.md)
+                    .padding(.trailing, CTSpacing.xs)
+                    .frame(height: 30)
+                    .background(CTColors.panel(for: colorScheme), in: Capsule())
                 }
             }
-            .frame(maxHeight: 160)
         }
     }
 
     // MARK: - 热搜
 
-    @ViewBuilder
     private var hotSection: some View {
-        HStack {
-            Label("热门搜索", systemImage: "flame")
-                .font(CTTypography.caption)
-                .foregroundStyle(CTColors.textSecondary(for: colorScheme))
-            Spacer()
-            if store.isLoadingHot {
-                ProgressView().controlSize(.small)
+        VStack(alignment: .leading, spacing: CTSpacing.sm) {
+            HStack(spacing: CTSpacing.sm) {
+                sectionTitle("热门搜索")
+                if store.isLoadingHot { ProgressView().controlSize(.small) }
             }
-        }
-        .padding(.horizontal, CTSpacing.lg)
-        .padding(.bottom, CTSpacing.xs)
-
-        if let error = store.hotError {
-            HStack {
-                Text(error)
-                    .font(CTTypography.caption)
+            if let error = store.hotError {
+                HStack(spacing: CTSpacing.md) {
+                    Text(error)
+                        .font(CTTypography.body)
+                        .foregroundStyle(CTColors.textSecondary(for: colorScheme))
+                    Button("重试") { Task { await store.loadHotTerms() } }
+                }
+            } else if store.hotTerms.isEmpty && !store.isLoadingHot {
+                Text("暂无热门搜索")
+                    .font(CTTypography.body)
                     .foregroundStyle(CTColors.textSecondary(for: colorScheme))
-                Spacer()
-                Button("重试") { Task { await store.loadHotTerms() } }
-                    .buttonStyle(.plain)
-                    .font(CTTypography.caption)
-            }
-            .padding(.horizontal, CTSpacing.lg)
-            .padding(.bottom, CTSpacing.md)
-        } else if store.hotTerms.isEmpty && !store.isLoadingHot {
-            Text("暂无热搜数据")
-                .font(CTTypography.caption)
-                .foregroundStyle(CTColors.textSecondary(for: colorScheme))
-                .padding(.horizontal, CTSpacing.lg)
-                .padding(.bottom, CTSpacing.md)
-        } else {
-            ScrollView {
-                // 两列瀑布式排布，避免热搜词全挤在一行
-                LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())],
-                          alignment: .leading, spacing: CTSpacing.xs) {
-                    ForEach(store.hotTerms) { term in
-                        Button {
-                            onPick(term.keyword)
-                        } label: {
-                            HStack(spacing: 4) {
-                                if let icon = term.icon, !icon.isEmpty {
-                                    Text(icon).font(.caption)
-                                }
+            } else {
+                LazyVGrid(columns: columns, alignment: .leading, spacing: 0) {
+                    ForEach(Array(store.hotTerms.enumerated()), id: \.element.id) { index, term in
+                        Button { onPick(term.keyword) } label: {
+                            HStack(spacing: CTSpacing.md) {
+                                Text("\(index + 1)")
+                                    .font(CTTypography.bodyMedium)
+                                    .monospacedDigit()
+                                    .foregroundStyle(index < 3 ? CTColors.accent(for: colorScheme) : CTColors.textSecondary(for: colorScheme))
+                                    .frame(width: 20, alignment: .trailing)
                                 Text(term.keyword)
-                                    .font(CTTypography.caption)
-                                    .foregroundStyle(CTColors.textSecondary(for: colorScheme))
+                                    .font(CTTypography.body)
+                                    .foregroundStyle(CTColors.textPrimary(for: colorScheme))
                                     .lineLimit(1)
+                                if let icon = term.icon, !icon.isEmpty {
+                                    Text(icon)
+                                        .font(.caption2)
+                                        .foregroundStyle(CTColors.accent(for: colorScheme))
+                                }
                                 Spacer(minLength: 0)
                             }
+                            .frame(height: 34)
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
+                        .accessibilityLabel("第 \(index + 1) 名，\(term.keyword)")
                     }
                 }
-                .padding(.horizontal, CTSpacing.lg)
-                .padding(.bottom, CTSpacing.md)
             }
-            .frame(maxHeight: 200)
         }
     }
 }

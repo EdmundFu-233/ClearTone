@@ -258,11 +258,11 @@ QueuePanelView::QueuePanelView(QWidget* parent)
     headerLayout->addLayout(heading);
     headerLayout->addStretch(1);
     m_clear = ui::ghostButton(QStringLiteral("清空…"));
-    m_clear->setAccessibleName(QStringLiteral("清空队列"));
+    m_clear->setAccessibleName(QStringLiteral("清空播放队列"));
     m_clear->setObjectName(QStringLiteral("ctQueueClear"));
     connect(m_clear, &QPushButton::clicked, this, &QueuePanelView::confirmClear);
     headerLayout->addWidget(m_clear);
-    auto* close = makeGlyphButton(QStringLiteral("\uE1B1"), QStringLiteral("关闭队列"), header, 14);
+    auto* close = makeGlyphButton(QStringLiteral("\uE1B1"), QStringLiteral("关闭播放队列"), header, 14);
     close->setObjectName(QStringLiteral("ctQueueClose"));
     connect(close, &QPushButton::clicked, this, [] { AppState::shared().setShowQueue(false); });
     headerLayout->addWidget(close);
@@ -278,7 +278,7 @@ QueuePanelView::QueuePanelView(QWidget* parent)
     m_search->setPlaceholderText(QStringLiteral("歌曲、歌手或专辑"));
     m_search->setClearButtonEnabled(true);
     searchLayout->addWidget(m_search, 1);
-    m_locate = ui::ghostButton(QStringLiteral("定位当前"));
+    m_locate = ui::ghostButton(QStringLiteral("定位"));
     m_locate->setObjectName(QStringLiteral("ctQueueLocate"));
     m_locate->setToolTip(QStringLiteral("清除筛选并定位当前曲目"));
     m_locate->setAccessibleName(QStringLiteral("定位当前曲目"));
@@ -316,7 +316,7 @@ QueuePanelView::QueuePanelView(QWidget* parent)
     });
     bodyLayout->addWidget(m_list);
 
-    m_emptyText = ui::secondaryLabel(QStringLiteral("队列为空"));
+    m_emptyText = ui::secondaryLabel(QStringLiteral("播放队列为空"));
     m_emptyText->setAlignment(Qt::AlignCenter);
     bodyLayout->addWidget(m_emptyText, 1, Qt::AlignCenter);
     root->addWidget(body, 1);
@@ -460,7 +460,7 @@ void QueuePanelView::confirmClear()
     box->setAttribute(Qt::WA_DeleteOnClose);
     box->setWindowModality(Qt::WindowModal);
     auto* cancel = box->addButton(QStringLiteral("取消"), QMessageBox::RejectRole);
-    auto* clear = box->addButton(QStringLiteral("清空队列"), QMessageBox::DestructiveRole);
+    auto* clear = box->addButton(QStringLiteral("清空播放队列"), QMessageBox::DestructiveRole);
     box->setDefaultButton(cancel);
     box->setEscapeButton(cancel);
     const auto snapshot = player.queue().items;
@@ -487,6 +487,8 @@ void QueuePanelView::refresh()
     if (items.isEmpty()) m_search->clear();
     m_search->setVisible(!items.isEmpty());
     m_locate->setVisible(!items.isEmpty());
+    m_clear->setVisible(!items.isEmpty());
+    m_countText->setVisible(!items.isEmpty());
     const bool hadFocus = m_list->hasFocus();
 
     const int previousRow = m_list->currentRow();
@@ -539,7 +541,7 @@ void QueuePanelView::filterRows()
     if (words.isEmpty()) updatePosition();
     else m_countText->setText(QStringLiteral("匹配 %1 / %2 首").arg(matches).arg(items.size()));
     m_clear->setEnabled(!items.isEmpty() && words.isEmpty());
-    m_emptyText->setText(items.isEmpty() ? QStringLiteral("队列为空") : QStringLiteral("没有匹配的歌曲"));
+    m_emptyText->setText(items.isEmpty() ? QStringLiteral("播放队列为空\n播放歌曲或歌单后会显示在这里") : QStringLiteral("没有匹配的歌曲"));
     m_emptyText->setVisible(matches == 0);
     m_list->setVisible(matches > 0);
 }

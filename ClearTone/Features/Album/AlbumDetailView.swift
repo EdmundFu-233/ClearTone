@@ -26,12 +26,12 @@ struct AlbumDetailView: View {
     var body: some View {
         VStack(spacing: 0) {
             if isLoading {
-                ProgressView("加载中...")
+                ProgressView("加载中…")
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if let error = errorMessage {
                 ErrorView(message: error) { Task { await load() } }
             } else if detail == nil {
-                EmptyStateView(icon: "square.stack", title: "专辑", message: "专辑不存在或已下架")
+                EmptyStateView(icon: "square.stack", title: "找不到这张专辑", message: "内容可能已下架")
             } else {
                 header
                 Divider()

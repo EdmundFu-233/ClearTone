@@ -42,7 +42,7 @@ enum NeteaseMobileRoute {
             string("level", query["level"] ?? "standard"); string("encodeType", "flac")
         case "/song/url/match":
             // 这是 Node 的第三方解锁复合逻辑，设备直连不会冒充已完成解锁。
-            throw MusicError.unknown("此歌曲没有可用的网易云播放地址")
+            throw MusicError.unknown("网易云没有提供这首歌曲的音源")
         case "/playlist/detail", "/playlist/track/all":
             string("id", query["id"]); number("n", 100000)
             if let s = query["s"] { string("s", s) } else { number("s", 8) }

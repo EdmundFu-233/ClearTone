@@ -53,7 +53,7 @@ public final class KeychainStore: @unchecked Sendable {
 
         var displayName: String {
             switch self {
-            case .plaintextFile: return "本地文件（不加密）"
+            case .plaintextFile: return "本地文件（未加密）"
             case .keychain: return "系统钥匙串"
             }
         }
@@ -274,7 +274,7 @@ private struct KeychainBackend: CredentialBackend {
 
     func save(_ value: String, for key: KeychainStore.Key) throws {
         guard !Self.isolatedFromTests else { return }
-        guard let data = value.data(using: .utf8) else { throw MusicError.unknown("Keychain 编码失败") }
+        guard let data = value.data(using: .utf8) else { throw MusicError.unknown("无法保存登录信息") }
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -287,9 +287,9 @@ private struct KeychainBackend: CredentialBackend {
             newItem[kSecValueData as String] = data
             newItem[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
             let addStatus = SecItemAdd(newItem as CFDictionary, nil)
-            guard addStatus == errSecSuccess else { throw MusicError.unknown("Keychain 保存失败: \(addStatus)") }
+            guard addStatus == errSecSuccess else { throw MusicError.unknown("无法保存登录信息（钥匙串错误 \(addStatus)）") }
         } else if status != errSecSuccess {
-            throw MusicError.unknown("Keychain 更新失败: \(status)")
+            throw MusicError.unknown("无法更新登录信息（钥匙串错误 \(status)）")
         }
     }
 
@@ -308,7 +308,7 @@ private struct KeychainBackend: CredentialBackend {
             return String(data: data, encoding: .utf8)
         }
         if status == errSecItemNotFound { return nil }
-        throw MusicError.unknown("Keychain 读取失败: \(status)")
+        throw MusicError.unknown("无法读取登录信息（钥匙串错误 \(status)）")
     }
 
     func delete(for key: KeychainStore.Key) throws {
@@ -320,7 +320,7 @@ private struct KeychainBackend: CredentialBackend {
         ]
         let status = SecItemDelete(query as CFDictionary)
         guard status == errSecSuccess || status == errSecItemNotFound else {
-            throw MusicError.unknown("Keychain 删除失败: \(status)")
+            throw MusicError.unknown("无法删除登录信息（钥匙串错误 \(status)）")
         }
     }
 }

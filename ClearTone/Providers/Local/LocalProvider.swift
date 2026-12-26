@@ -172,7 +172,7 @@ public actor LocalProvider: MusicProvider {
         let durationSeconds = rawDuration.isFinite ? rawDuration : 0
 
         var title = url.deletingPathExtension().lastPathComponent
-        var artistName = "未知艺术家"
+        var artistName = "未知歌手"
         var albumName = "未知专辑"
         var coverURL: URL?
         let fileID = Self.stableID(for: url)

@@ -218,9 +218,9 @@ void SessionExpiryGuardTests::testHelperAuthFailureIsDistinctFromSessionExpiry()
 void SessionExpiryGuardTests::testRiskRejectionMessageDoesNotTellUserToRelogin()
 {
     const MusicException error =
-        MusicException::apiError(301, QStringLiteral("网易云拒绝了这次请求（可能被风控），稍后重试"));
+        MusicException::apiError(301, QStringLiteral("网易云暂时拒绝了请求，请稍后重试"));
     QVERIFY(!error.userFacingMessage().contains(QStringLiteral("重新登录")));
-    QVERIFY(error.userFacingMessage().contains(QStringLiteral("风控")));
+    QVERIFY(error.userFacingMessage().contains(QStringLiteral("拒绝")));
 }
 
 QTEST_MAIN(SessionExpiryGuardTests)

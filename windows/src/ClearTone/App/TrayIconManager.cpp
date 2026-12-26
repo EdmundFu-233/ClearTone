@@ -100,7 +100,7 @@ void TrayIconManager::initialize(QWidget* mainWindow)
 
     m_menu->addSeparator();
 
-    m_playPauseAction = m_menu->addAction(QStringLiteral("播放·暂停"));
+    m_playPauseAction = m_menu->addAction(QStringLiteral("播放/暂停"));
     QObject::connect(m_playPauseAction, &QAction::triggered,
         [] { PlayerController::shared().togglePlayPause(); });
 
@@ -126,7 +126,7 @@ void TrayIconManager::initialize(QWidget* mainWindow)
     });
     QObject::connect(settings, &QAction::triggered, [this] { showMainWindow(); });
 
-    QAction* quit = m_menu->addAction(QStringLiteral("退出应用"));
+    QAction* quit = m_menu->addAction(QStringLiteral("退出澄音"));
     QObject::connect(quit, &QAction::triggered, [] { QCoreApplication::quit(); });
 
     QObject::connect(m_menu, &QMenu::aboutToShow, [this] {

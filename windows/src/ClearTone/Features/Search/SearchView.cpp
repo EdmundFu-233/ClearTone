@@ -229,7 +229,7 @@ SearchView::SearchView(QWidget* parent)
     m_clearButton = new QPushButton(QStringLiteral("✕"), searchBar);
     m_clearButton->setObjectName(QStringLiteral("ctSearchClear"));
     m_clearButton->setFlat(true);
-    m_clearButton->setAccessibleName(QStringLiteral("清空搜索"));
+    m_clearButton->setAccessibleName(QStringLiteral("清除搜索内容"));
     m_clearButton->setCursor(Qt::PointingHandCursor);
     m_clearButton->setFixedWidth(24);
     m_clearButton->setStyleSheet(QStringLiteral(
@@ -245,7 +245,7 @@ SearchView::SearchView(QWidget* parent)
 
     auto* searchWrap = new QWidget(this);
     auto* searchWrapLayout = new QVBoxLayout(searchWrap);
-    searchWrapLayout->setContentsMargins(CTSpacing::Lg, CTSpacing::Lg, CTSpacing::Lg, 0);
+    searchWrapLayout->setContentsMargins(CTSpacing::Xl, CTSpacing::Lg, CTSpacing::Xl, 0);
     searchWrapLayout->addWidget(searchBar);
     root->addWidget(searchWrap);
 
@@ -260,14 +260,14 @@ SearchView::SearchView(QWidget* parent)
     assistScroll->setWidget(assistContent);
     assistContent->setAutoFillBackground(false);
     m_assistLayout = new QVBoxLayout(assistContent);
-    m_assistLayout->setContentsMargins(CTSpacing::Lg, CTSpacing::Xs, CTSpacing::Lg, 0);
+    m_assistLayout->setContentsMargins(CTSpacing::Xl, CTSpacing::Xs, CTSpacing::Xl, 0);
     m_assistLayout->setSpacing(0);
     m_assistLayout->setAlignment(Qt::AlignTop);
     m_assistHost->setVisible(false);
 
     m_typePicker = new QWidget(this);
     m_typePickerLayout = new QHBoxLayout(m_typePicker);
-    m_typePickerLayout->setContentsMargins(CTSpacing::Lg, CTSpacing::Md, CTSpacing::Lg, CTSpacing::Md);
+    m_typePickerLayout->setContentsMargins(CTSpacing::Xl, CTSpacing::Md, CTSpacing::Xl, CTSpacing::Md);
     m_typePickerLayout->setSpacing(CTSpacing::Sm);
     renderTypePicker();
     root->addWidget(m_typePicker);
@@ -463,12 +463,12 @@ void SearchView::cancelEditing()
 
 void SearchView::confirmClearHistory()
 {
-    auto* box = new QMessageBox(QMessageBox::Question, QStringLiteral("清空搜索历史"),
-        QStringLiteral("清空全部搜索历史？"), QMessageBox::NoButton, this);
+    auto* box = new QMessageBox(QMessageBox::Question, QStringLiteral("清空搜索历史？"),
+        QStringLiteral("所有搜索记录都会被删除。"), QMessageBox::NoButton, this);
     box->setObjectName(QStringLiteral("ctConfirmClearHistory"));
     box->setAttribute(Qt::WA_DeleteOnClose);
     auto* cancel = box->addButton(QStringLiteral("取消"), QMessageBox::RejectRole);
-    auto* clear = box->addButton(QStringLiteral("清空历史"), QMessageBox::DestructiveRole);
+    auto* clear = box->addButton(QStringLiteral("清空"), QMessageBox::DestructiveRole);
     box->setDefaultButton(cancel);
     box->setEscapeButton(cancel);
     connect(box, &QMessageBox::buttonClicked, this, [this, clear](QAbstractButton* button) {
@@ -584,11 +584,13 @@ QWidget* SearchView::buildResults()
         return ui::errorPanel(*m_session.errorMessage(), [this] { m_session.retry(m_searchType); });
     }
     if (!m_session.result().has_value()) {
-        return ui::statusPanel(QStringLiteral("搜索音乐"), false);
+        return ui::emptyState(QStringLiteral("搜索音乐"),
+            QStringLiteral("输入歌曲、歌手、专辑或歌单名称"));
     }
     const SearchResult& result = *m_session.result();
     if (result.isEmpty()) {
-        return ui::statusPanel(QStringLiteral("没有找到相关结果"), false);
+        return ui::emptyState(QStringLiteral("没有找到相关结果"),
+            QStringLiteral("检查输入是否有误，或换个关键词"));
     }
     return buildResultList(result, m_session.displayType());
 }
@@ -650,7 +652,7 @@ QWidget* SearchView::buildFooter()
     const auto count = result->loadedCount();
     const QString progressText = result->hasMore && result->totalCount > count
         ? QStringLiteral("已加载 %1 / %2").arg(count).arg(result->totalCount)
-        : QStringLiteral("已加载 %1 项").arg(count);
+        : QStringLiteral("已加载 %1 条").arg(count);
     auto* summary = ui::secondaryLabel(progressText);
     const QString query = m_session.activeQuery().value_or(QString());
     summary->setTextFormat(Qt::PlainText);
@@ -676,9 +678,9 @@ QWidget* SearchView::buildFooter()
         return panel;
     }
     if (result->hasMore) {
-        if (result->lastPageWasDuplicate) summary->setText(QStringLiteral("本页结果均已显示"));
+        if (result->lastPageWasDuplicate) summary->setText(QStringLiteral("这一页没有新的结果"));
         auto* more = ui::ghostButton(result->lastPageWasDuplicate
-            ? QStringLiteral("继续下一页") : QStringLiteral("加载更多"));
+            ? QStringLiteral("查看下一页") : QStringLiteral("加载更多"));
         connect(more, &QPushButton::clicked, this, [this] {
             m_session.loadMore();
         });
@@ -739,10 +741,10 @@ void SearchView::renderAssist()
 QWidget* SearchView::buildSuggestions()
 {
     if (m_assist.isLoadingSuggestions() && m_assist.suggestions().isEmpty()) {
-        return sectionMessage(QStringLiteral("正在获取建议…"));
+        return sectionMessage(QStringLiteral("正在加载建议…"));
     }
     if (m_assist.suggestions().isEmpty()) {
-        return sectionMessage(QStringLiteral("暂无建议，按回车直接搜索"));
+        return sectionMessage(QStringLiteral("没有搜索建议，按回车键直接搜索"));
     }
 
     auto* rows = new QWidget();
@@ -878,7 +880,7 @@ QWidget* SearchView::buildHotTerms()
     }
 
     if (m_assist.hotTerms().isEmpty() && !m_assist.isLoadingHot()) {
-        layout->addWidget(sectionMessage(QStringLiteral("暂无热搜数据")));
+        layout->addWidget(sectionMessage(QStringLiteral("暂无热门搜索")));
         return stack;
     }
 

@@ -35,10 +35,9 @@ struct LocalMusicView: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack {
-                Text(L10n.Sidebar.local)
-                    .font(CTTypography.pageTitle)
-                    .foregroundStyle(CTColors.textPrimary(for: colorScheme))
-                Spacer()
+                CTPageHeader(title: L10n.Sidebar.local,
+                             subtitle: localSongs.isEmpty ? "" : "\(localSongs.count) 首",
+                             icon: "folder")
                 Button("导入文件") { importFiles() }
                     .buttonStyle(.bordered)
                     .disabled(isImporting)
@@ -46,14 +45,14 @@ struct LocalMusicView: View {
                     .buttonStyle(.bordered)
                     .disabled(isImporting)
             }
-            .padding(CTSpacing.lg)
+            .padding(CTSpacing.xl)
 
             // 搜索。只在已有曲目时出现 —— 空曲库上放搜索框是噪音。
             if !localSongs.isEmpty {
                 HStack {
                     Image(systemName: "magnifyingglass")
                         .foregroundStyle(.secondary)
-                    TextField("在本地音乐中搜索", text: $searchText)
+                    TextField("搜索本地音乐", text: $searchText)
                         .textFieldStyle(.plain)
                     if !searchText.isEmpty {
                         Text("\(filteredSongs.count) / \(localSongs.count)")
@@ -64,16 +63,16 @@ struct LocalMusicView: View {
                             Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
                         }
                         .buttonStyle(.plain)
-                        .accessibilityLabel("清空搜索")
+                        .accessibilityLabel("清除搜索内容")
                     }
                 }
                 .padding(CTSpacing.sm)
                 .background(CTColors.panel(for: colorScheme), in: RoundedRectangle(cornerRadius: CTRadius.small))
-                .padding(.horizontal, CTSpacing.lg)
+                .padding(.horizontal, CTSpacing.xl)
                 .padding(.bottom, CTSpacing.sm)
             }
 
-            if isImporting { ProgressView("导入中…").padding(CTSpacing.md) }
+            if isImporting { ProgressView("正在导入…").padding(CTSpacing.md) }
             if let error = importError {
                 HStack {
                     Text(error).foregroundStyle(.secondary)
@@ -86,12 +85,12 @@ struct LocalMusicView: View {
                 .padding(CTSpacing.lg)
             }
             if localSongs.isEmpty {
-                EmptyStateView(icon: "folder", title: "本地音乐", message: "导入音频文件或文件夹开始播放")
+                EmptyStateView(icon: "folder", title: "还没有本地音乐", message: "导入音频文件或文件夹，也可以直接拖到这里")
             } else if filteredSongs.isEmpty {
                 // 有曲库但搜索无结果：与「没有曲库」要区分开
                 EmptyStateView(
                     icon: "magnifyingglass",
-                    title: "没有匹配的音乐",
+                    title: "没有匹配的歌曲",
                     message: "换个关键词试试"
                 )
             } else {
@@ -116,7 +115,7 @@ struct LocalMusicView: View {
         let audioFiles = Self.audioFilesIn(urls)
         guard !audioFiles.isEmpty else {
             retryImport = nil
-            importError = "拖入的内容里没有可识别的音频文件"
+            importError = "没有找到支持的音频文件"
             return false
         }
 
@@ -150,7 +149,7 @@ struct LocalMusicView: View {
     }
 
     private static func summary(for report: LocalImportReport) -> String {
-        "成功导入 \(report.songs.count) 首，跳过 \(report.skipped) 项，失败 \(report.failed) 项"
+        "已导入 \(report.songs.count) 首，跳过 \(report.skipped) 项，失败 \(report.failed) 项"
     }
 
     private func importFiles() { chooseImport(.files) }

@@ -176,7 +176,7 @@ final class MobileCollectionSession: ObservableObject {
                 return nil
             }
             if page == previousPage, hasMore, !isLoadingMore {
-                playAllError = "分页没有取得新曲目，请重试"
+                playAllError = "没有加载到更多歌曲，请重试"
                 return nil
             }
         }

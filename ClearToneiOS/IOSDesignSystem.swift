@@ -49,7 +49,7 @@ struct IOSWriteCooldownNotice: View {
     var body: some View {
         if remaining > 0 {
             Label(
-                message.map { "\($0)（约 \(remaining) 秒后可再试）" } ?? "操作过于频繁，约 \(remaining) 秒后可再试",
+                message.map { "\($0)（\(remaining) 秒后可重试）" } ?? "操作太频繁，请 \(remaining) 秒后再试",
                 systemImage: "hourglass"
             )
             .font(.footnote)

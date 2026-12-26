@@ -30,7 +30,7 @@ QString displayName(Page page)
     case Page::Radio:
         return QStringLiteral("电台");
     case Page::PersonalFM:
-        return QStringLiteral("私人FM");
+        return QStringLiteral("私人 FM");
     case Page::MyMusic:
         return QStringLiteral("我的音乐");
     case Page::Liked:
@@ -813,7 +813,7 @@ void AppState::enterLikeWriteCooldown()
 {
     m_likeWriteCooldownUntil =
         QDateTime::currentDateTime().addSecs(ClearToneConstants::likeWriteCooldownSeconds);
-    m_likesWriteError = QStringLiteral("已触发限流，请稍后再试");
+    m_likesWriteError = QStringLiteral("操作太频繁，请稍后再试");
     notifyChanged();
 }
 
